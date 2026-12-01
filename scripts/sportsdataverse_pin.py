@@ -47,6 +47,21 @@ def nba_releases(session: requests.Session) -> list[dict]:
         page += 1
 
 
+def _looks_complete(tmp: Path, size: int, name: str) -> bool:
+    """The download is the release's file.
+
+    Its size matches, and a parquet starts and ends with PAR1.
+    """
+    if tmp.stat().st_size != size:
+        return False
+    if name.endswith(".parquet"):
+        with open(tmp, "rb") as f:
+            head = f.read(4)
+            f.seek(-4, 2)
+            return head == b"PAR1" and f.read(4) == b"PAR1"
+    return True
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("tags", nargs="*", help="release tags (default: every NBA tag)")
@@ -76,11 +91,21 @@ def main() -> None:
                 asset["browser_download_url"], stream=True, timeout=300
             ) as r:
                 r.raise_for_status()
+                # e.g. the CDN's "618 jwt:expired" page, outside 4xx/5xx
+                if r.status_code != 200:
+                    log.warning("%s: HTTP %d, kept the old copy", key, r.status_code)
+                    continue
                 tmp = path.with_suffix(path.suffix + ".tmp")
                 with open(tmp, "wb") as f:
                     for chunk in r.iter_content(1 << 20):
                         f.write(chunk)
-                tmp.rename(path)
+            if not _looks_complete(tmp, asset["size"], name):
+                log.warning(
+                    "%s: download incomplete or not the file, kept the old copy", key
+                )
+                tmp.unlink(missing_ok=True)
+                continue
+            tmp.rename(path)
             manifest[key] = stamp
             fetched += 1
             time.sleep(0.2)
