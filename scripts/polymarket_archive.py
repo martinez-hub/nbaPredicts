@@ -100,24 +100,42 @@ def read_json(path: Path) -> object:
 # --------------------------------------------------------------------------
 
 
+EVENTS_PAGE = 100
+
+
 def series_events(session: requests.Session) -> list[dict]:
-    """Settled game events in Polymarket's NBA series (2025-26 on)."""
-    out, offset = [], 0
+    """Settled game events in Polymarket's NBA series (2025-26 on).
+
+    The endpoint refuses offsets past 2,000 (a 422 since 2026-11-26), so the
+    pages are keyed on startDate instead: each request starts one second
+    before the last startDate seen, and events already seen are dropped.
+    Events are created in bursts that share a startDate, hence the overlap.
+    """
+    out: list[dict] = []
+    seen: set[str] = set()
+    since: str | None = None
     while True:
-        page = get(
-            session,
-            f"{GAMMA}/events",
-            series_id=NBA_SERIES,
-            closed="true",
-            order="startDate",
-            ascending="true",
-            limit=100,
-            offset=offset,
-        )
-        if not page:
+        params = {
+            "series_id": NBA_SERIES,
+            "closed": "true",
+            "order": "startDate",
+            "ascending": "true",
+            "limit": EVENTS_PAGE,
+        }
+        if since:
+            params["start_date_min"] = since
+        page = get(session, f"{GAMMA}/events", **params)
+        new = [e for e in page if e["id"] not in seen]
+        if not new and len(page) == EVENTS_PAGE:
+            raise RuntimeError(f"events: a full page from {since} had nothing new")
+        seen.update(e["id"] for e in new)
+        out += [e for e in new if GAME_SLUG.match(e.get("slug", ""))]
+        if len(page) < EVENTS_PAGE:
             return out
-        out += [e for e in page if GAME_SLUG.match(e.get("slug", ""))]
-        offset += len(page)
+        last = _time(page[-1].get("startDate"))
+        if last is None:
+            raise RuntimeError(f"events: {page[-1]['id']} has no startDate")
+        since = (last - timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def team_codes(events: list[dict], teams: dict) -> dict[str, str]:
