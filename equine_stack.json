@@ -1,9 +1,8 @@
 {
  "repo": "mit-ll-responsible-ai/equine",
- "branch": "docs/notebook-followups",
- "commit": "d18f8ca3f7adc08cad57b4a0a0d0fa65499775e1",
+ "branch": "fix/gp-input-example",
+ "commit": "d741a7ffa30f10a472aff9e8d04ea82035a5a404",
  "prs": [
-  288,
   292,
   295,
   299,
@@ -43,8 +42,25 @@
   342,
   344,
   346,
-  347
+  347,
+  353,
+  354,
+  355,
+  356,
+  357,
+  358,
+  359,
+  360,
+  361,
+  362,
+  363,
+  364
  ],
- "outside_stack": [],
- "resolved_at": "2026-11-21T01:26:42Z"
+ "outside_stack": [
+  350,
+  351,
+  352,
+  365
+ ],
+ "resolved_at": "2026-12-12T02:54:54Z"
 }
