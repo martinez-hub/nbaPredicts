@@ -1,15 +1,15 @@
 {
- "generated_at": "2026-12-01T00:59:46Z",
+ "generated_at": "2026-12-14T03:24:07Z",
  "winner": {
   "seasons": [
    {
     "season": 2024,
     "equine_market": {
      "n": 1319,
-     "accuracy": 0.6884,
-     "log_loss": 0.5854,
-     "brier": 0.2002,
-     "ece": 0.0427
+     "accuracy": 0.6846,
+     "log_loss": 0.5849,
+     "brier": 0.1999,
+     "ece": 0.0316
     },
     "market": {
      "n": 1319,
@@ -20,17 +20,17 @@
     },
     "equine_gp": {
      "n": 1319,
-     "accuracy": 0.6732,
-     "log_loss": 0.5969,
-     "brier": 0.2055,
-     "ece": 0.0398
+     "accuracy": 0.6717,
+     "log_loss": 0.6032,
+     "brier": 0.2079,
+     "ece": 0.0217
     },
     "logistic": {
      "n": 1319,
      "accuracy": 0.6649,
      "log_loss": 0.5965,
-     "brier": 0.2057,
-     "ece": 0.0278
+     "brier": 0.2056,
+     "ece": 0.0269
     },
     "elo": {
      "n": 1319,
@@ -51,10 +51,10 @@
     "season": 2025,
     "equine_market": {
      "n": 1321,
-     "accuracy": 0.6964,
-     "log_loss": 0.5859,
-     "brier": 0.2011,
-     "ece": 0.0425
+     "accuracy": 0.6927,
+     "log_loss": 0.5879,
+     "brier": 0.2017,
+     "ece": 0.0297
     },
     "market": {
      "n": 1321,
@@ -65,17 +65,17 @@
     },
     "equine_gp": {
      "n": 1321,
-     "accuracy": 0.6911,
-     "log_loss": 0.593,
-     "brier": 0.204,
-     "ece": 0.031
+     "accuracy": 0.673,
+     "log_loss": 0.5997,
+     "brier": 0.2066,
+     "ece": 0.0151
     },
     "logistic": {
      "n": 1321,
-     "accuracy": 0.6843,
+     "accuracy": 0.6851,
      "log_loss": 0.594,
      "brier": 0.2045,
-     "ece": 0.0232
+     "ece": 0.0246
     },
     "elo": {
      "n": 1321,
@@ -96,10 +96,10 @@
     "season": 2026,
     "equine_market": {
      "n": 1322,
-     "accuracy": 0.6853,
-     "log_loss": 0.5781,
-     "brier": 0.1978,
-     "ece": 0.0257
+     "accuracy": 0.6861,
+     "log_loss": 0.5773,
+     "brier": 0.1975,
+     "ece": 0.0278
     },
     "market": {
      "n": 1322,
@@ -110,17 +110,17 @@
     },
     "equine_gp": {
      "n": 1322,
-     "accuracy": 0.6906,
-     "log_loss": 0.5904,
-     "brier": 0.2025,
-     "ece": 0.0248
+     "accuracy": 0.68,
+     "log_loss": 0.5992,
+     "brier": 0.2062,
+     "ece": 0.0147
     },
     "logistic": {
      "n": 1322,
-     "accuracy": 0.6861,
-     "log_loss": 0.5927,
+     "accuracy": 0.6853,
+     "log_loss": 0.5928,
      "brier": 0.2038,
-     "ece": 0.0243
+     "ece": 0.0252
     },
     "elo": {
      "n": 1322,
@@ -140,127 +140,117 @@
   ],
   "reliability": [
    {
-    "predicted": 0.1599,
-    "observed": 0.1223,
-    "n": 188
+    "predicted": 0.1762,
+    "observed": 0.1017,
+    "n": 118
    },
    {
-    "predicted": 0.2536,
-    "observed": 0.2154,
-    "n": 311
+    "predicted": 0.2502,
+    "observed": 0.2243,
+    "n": 379
    },
    {
-    "predicted": 0.3505,
-    "observed": 0.3445,
-    "n": 447
+    "predicted": 0.3546,
+    "observed": 0.3405,
+    "n": 417
    },
    {
-    "predicted": 0.451,
-    "observed": 0.4333,
-    "n": 547
+    "predicted": 0.4519,
+    "observed": 0.4478,
+    "n": 594
    },
    {
-    "predicted": 0.5519,
-    "observed": 0.5784,
-    "n": 619
+    "predicted": 0.5509,
+    "observed": 0.5528,
+    "n": 691
    },
    {
-    "predicted": 0.649,
-    "observed": 0.6082,
+    "predicted": 0.6479,
+    "observed": 0.6438,
+    "n": 713
+   },
+   {
+    "predicted": 0.75,
+    "observed": 0.7496,
     "n": 679
    },
    {
-    "predicted": 0.7464,
-    "observed": 0.7556,
-    "n": 630
-   },
-   {
-    "predicted": 0.8437,
-    "observed": 0.826,
-    "n": 477
-   },
-   {
-    "predicted": 0.9143,
-    "observed": 0.9474,
-    "n": 57
+    "predicted": 0.827,
+    "observed": 0.8652,
+    "n": 371
    }
   ],
   "by_novelty": [
    {
     "tercile": 0,
     "n": 1321,
-    "accuracy": 0.6238,
-    "log_loss": 0.6506,
-    "brier": 0.2297,
-    "ece": 0.028
+    "accuracy": 0.7449,
+    "log_loss": 0.5344,
+    "brier": 0.1768,
+    "ece": 0.0262
    },
    {
     "tercile": 1,
     "n": 1320,
-    "accuracy": 0.6727,
-    "log_loss": 0.6176,
-    "brier": 0.2139,
-    "ece": 0.0267
+    "accuracy": 0.6598,
+    "log_loss": 0.617,
+    "brier": 0.2145,
+    "ece": 0.0297
    },
    {
     "tercile": 2,
     "n": 1321,
-    "accuracy": 0.7585,
-    "log_loss": 0.5122,
-    "brier": 0.1683,
-    "ece": 0.0275
+    "accuracy": 0.62,
+    "log_loss": 0.6506,
+    "brier": 0.2294,
+    "ece": 0.019
    }
   ],
   "reliability_market_model": [
    {
-    "predicted": 0.0912,
-    "observed": 0.0,
-    "n": 22
+    "predicted": 0.1564,
+    "observed": 0.1397,
+    "n": 315
    },
    {
-    "predicted": 0.16,
-    "observed": 0.1095,
-    "n": 201
+    "predicted": 0.255,
+    "observed": 0.2609,
+    "n": 299
    },
    {
-    "predicted": 0.2508,
-    "observed": 0.248,
-    "n": 367
+    "predicted": 0.3511,
+    "observed": 0.344,
+    "n": 439
    },
    {
-    "predicted": 0.3509,
-    "observed": 0.3462,
-    "n": 517
+    "predicted": 0.4486,
+    "observed": 0.4575,
+    "n": 494
    },
    {
-    "predicted": 0.447,
-    "observed": 0.4638,
-    "n": 483
+    "predicted": 0.5572,
+    "observed": 0.5622,
+    "n": 667
    },
    {
-    "predicted": 0.5544,
-    "observed": 0.5699,
-    "n": 558
+    "predicted": 0.6466,
+    "observed": 0.634,
+    "n": 683
    },
    {
-    "predicted": 0.647,
-    "observed": 0.6272,
-    "n": 727
+    "predicted": 0.7478,
+    "observed": 0.7799,
+    "n": 527
    },
    {
-    "predicted": 0.7485,
-    "observed": 0.7702,
-    "n": 531
+    "predicted": 0.8504,
+    "observed": 0.8276,
+    "n": 435
    },
    {
-    "predicted": 0.8487,
-    "observed": 0.8435,
-    "n": 492
-   },
-   {
-    "predicted": 0.9166,
-    "observed": 0.9688,
-    "n": 64
+    "predicted": 0.9141,
+    "observed": 0.9515,
+    "n": 103
    }
   ]
  },
