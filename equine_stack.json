@@ -1,7 +1,7 @@
 {
  "repo": "mit-ll-responsible-ai/equine",
- "branch": "fix/gp-input-example",
- "commit": "d741a7ffa30f10a472aff9e8d04ea82035a5a404",
+ "branch": "ci/macos-lane",
+ "commit": "85aa70140d653129e9aef1ac26aed0d5c969c9ba",
  "prs": [
   292,
   295,
@@ -54,13 +54,27 @@
   361,
   362,
   363,
-  364
+  364,
+  367,
+  368,
+  369,
+  370,
+  371,
+  372,
+  373,
+  374,
+  375,
+  376,
+  377,
+  378,
+  379
  ],
  "outside_stack": [
   350,
   351,
   352,
-  365
+  365,
+  366
  ],
- "resolved_at": "2026-12-12T02:54:54Z"
+ "resolved_at": "2026-12-14T01:24:33Z"
 }
