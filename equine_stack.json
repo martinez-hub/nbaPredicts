@@ -1,7 +1,7 @@
 {
  "repo": "mit-ll-responsible-ai/equine",
- "branch": "ci/macos-lane",
- "commit": "85aa70140d653129e9aef1ac26aed0d5c969c9ba",
+ "branch": "fix/full-half-rounded-covariance",
+ "commit": "126c6e6f05f0c37e0c8a3d6f6aafa4f51b0322d3",
  "prs": [
   292,
   295,
@@ -66,15 +66,15 @@
   375,
   376,
   377,
-  378,
-  379
+  378
  ],
  "outside_stack": [
   350,
   351,
   352,
   365,
-  366
+  366,
+  379
  ],
- "resolved_at": "2026-12-14T01:24:33Z"
+ "resolved_at": "2026-12-14T08:58:46Z"
 }
