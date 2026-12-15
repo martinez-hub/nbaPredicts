@@ -1,7 +1,7 @@
 {
  "repo": "mit-ll-responsible-ai/equine",
- "branch": "fix/full-half-rounded-covariance",
- "commit": "126c6e6f05f0c37e0c8a3d6f6aafa4f51b0322d3",
+ "branch": "feat/protonet-train-loss",
+ "commit": "61513a5d1526e86edc625a266b606e9a61cadeea",
  "prs": [
   292,
   295,
@@ -66,7 +66,10 @@
   375,
   376,
   377,
-  378
+  378,
+  396,
+  397,
+  398
  ],
  "outside_stack": [
   350,
@@ -74,7 +77,9 @@
   352,
   365,
   366,
-  379
+  379,
+  394,
+  395
  ],
- "resolved_at": "2026-12-14T08:58:46Z"
+ "resolved_at": "2026-12-15T07:07:49Z"
 }
