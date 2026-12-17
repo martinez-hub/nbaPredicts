@@ -1,7 +1,7 @@
 {
  "repo": "mit-ll-responsible-ai/equine",
- "branch": "test/cpu-time-baselines",
- "commit": "f437a4372f7b4fe78c842e2a40506807bde97041",
+ "branch": "fix/one-device-inputs",
+ "commit": "37827577a488f69db9ded3cebfa49b34abb75d9e",
  "prs": [
   292,
   295,
@@ -72,7 +72,9 @@
   398,
   400,
   401,
-  402
+  402,
+  406,
+  407
  ],
  "outside_stack": [
   350,
@@ -82,7 +84,9 @@
   366,
   379,
   394,
-  395
+  395,
+  404,
+  405
  ],
- "resolved_at": "2026-12-15T14:58:31Z"
+ "resolved_at": "2026-12-17T23:35:44Z"
 }
