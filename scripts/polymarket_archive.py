@@ -1,9 +1,11 @@
 """Archive Polymarket's NBA game prices (1-minute) and trades, kept local.
 
-Polymarket's prices carry timestamps and are free from 2024-25. Its CLOB
-still serves 1-minute history for settled markets, but its newer API keeps
-1-minute data for only about a week, so the history is archived while it is
-served.
+Polymarket's prices carry timestamps and are free from 2024-25. Its Data API
+keeps 1-minute points for only about a week (5-minute for about two months),
+so the history is archived while it is served. Files written before
+2026-12-11 came from the CLOB's batch route, which served 1-minute points for
+the whole window; later files have 5-minute points for any part of a window
+older than the 1-minute horizon (each point records its width).
 
 Research only: nothing here trades. Everything stays in data_local/ (never
 the repo or the site), requests go one at a time with a plain client name,
@@ -37,7 +39,6 @@ from nbapredicts.collect import Store
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data_local" / "polymarket"
 GAMMA = "https://gamma-api.polymarket.com"
-CLOB = "https://clob.polymarket.com"
 DATA = "https://data-api.polymarket.com"
 NBA_SERIES = 10345  # Polymarket's NBA game series; it starts with 2025-26
 FIRST_DAY = "2024-04-01"  # the first NBA game markets (2024 playoffs)
@@ -53,9 +54,11 @@ class Refused(RuntimeError):
     """The server refused us; the run stops instead of working around it."""
 
 
-def request(session: requests.Session, method: str, url: str, **kwargs) -> object:
+def request(
+    session: requests.Session, method: str, url: str, pause: float = PAUSE, **kwargs
+) -> object:
     for attempt in range(6):
-        time.sleep(PAUSE)
+        time.sleep(pause)
         try:
             resp = session.request(method, url, timeout=60, **kwargs)
         except requests.RequestException as err:
@@ -76,10 +79,6 @@ def request(session: requests.Session, method: str, url: str, **kwargs) -> objec
 
 def get(session: requests.Session, url: str, **params) -> object:
     return request(session, "GET", url, params=params)
-
-
-def post(session: requests.Session, url: str, body: dict) -> dict:
-    return request(session, "POST", url, json=body)
 
 
 def write_json(path: Path, obj: object) -> None:
@@ -230,40 +229,83 @@ def _time(text: str | None) -> datetime | None:
     return pd.Timestamp(text).tz_convert(UTC).to_pydatetime()
 
 
-BATCH = 20  # tokens per batch request (the endpoint's limit)
+# The CLOB's price-history routes (GET /prices-history, POST
+# /batch-prices-history) return 410 Gone since 2026-12-11. The Data API's
+# /v2/prices-history replaced them: one token per request, a start/end window
+# of at most 15 days, up to 10,000 points a page. It keeps 1-minute points
+# for about a week and 5-minute points for about two months.
+PRICES = f"{DATA}/v2/prices-history"
+FINE, COARSE = 60, 300  # bucket widths in seconds
+FINE_SPAN = timedelta(days=6)  # 8,640 one-minute points: one page
+COARSE_SPAN = timedelta(days=14)  # 4,032 five-minute points: one page
+PRICE_PAUSE = 0.1  # about 5 a second with latency; the limit is 20 a second
 
 
-def batch_history(session: requests.Session, tokens: list[str], start, end) -> dict:
-    """1-minute points for up to 20 tokens over one window, a day per
-    request; the same points as ``price_history`` token by token."""
-    points: dict[str, dict[int, float]] = {t: {} for t in tokens}
-    t = start
-    while t < end:
-        stop = min(t + timedelta(days=1), end)
-        page = post(
-            session,
-            f"{CLOB}/batch-prices-history",
-            {
-                "markets": tokens,
-                "start_ts": int(t.timestamp()),
-                "end_ts": int(stop.timestamp()),
-                "fidelity": 1,
-            },
-        )
-        for token, hist in (page.get("history") or {}).items():
-            for pt in hist:
-                points.setdefault(token, {})[int(pt["t"])] = float(pt["p"])
-        t = stop
-    return {
-        tok: [{"t": k, "p": pts[k]} for k in sorted(pts)] for tok, pts in points.items()
+def _series(session: requests.Session, token: str, start, end, bucket: int) -> list:
+    """Every page of one token's points over [start, end)."""
+    params = {
+        "token_id": token,
+        "start": int(start.timestamp()),
+        "end": int(end.timestamp()),
+        "bucket_seconds": bucket,
+        "limit": 10000,
     }
+    out, cursor = [], None
+    while True:
+        page = request(
+            session,
+            "GET",
+            PRICES,
+            params={**params, "cursor": cursor} if cursor else params,
+            pause=PRICE_PAUSE,
+        )
+        out += page.get("data") or []
+        cursor = (page.get("pagination") or {}).get("next_cursor")
+        if not cursor:
+            return out
+
+
+def price_history(session: requests.Session, token: str, start, end) -> list[dict]:
+    """One token's prices over the market's window: 1-minute points for the
+    last six days where they are still served, 5-minute points before that
+    (or for the whole window once the 1-minute points have expired). Each
+    point keeps its bucket width ``r`` in seconds: 0 is an exact tick, and a
+    settled market's series ends with its settlement point."""
+    fine = _series(session, token, max(start, end - FINE_SPAN), end, FINE)
+    fine_from = min((int(p["timestamp"]) for p in fine), default=None)
+    coarse_end = (
+        datetime.fromtimestamp(fine_from, UTC) if fine_from is not None else end
+    )
+    coarse = []
+    t = start
+    while t < coarse_end:
+        stop = min(t + COARSE_SPAN, coarse_end)
+        coarse += _series(session, token, t, stop, COARSE)
+        t = stop
+    points = {}
+    for p in coarse + fine:  # the 1-minute point wins a shared timestamp
+        points[int(p["timestamp"])] = {
+            "t": int(p["timestamp"]),
+            "p": float(p["price"]),
+            "r": int(p.get("resolution_seconds", 0)),
+        }
+    return [points[k] for k in sorted(points)]
+
+
+def _priority(job: tuple[Path, str, dict, str]) -> tuple:
+    """Moneylines, then spreads and totals, then the rest; oldest game first
+    within each, since the oldest 1-minute points expire first."""
+    kind = job[2].get("sportsMarketType") or "moneyline"
+    m = GAME_SLUG.match(job[3])
+    rank = 0 if kind == "moneyline" else 1 if kind in ("spreads", "totals") else 2
+    return (rank, m.group(3) if m else "", job[3])
 
 
 def archive_prices(session: requests.Session, kinds: set[str] | None) -> None:
-    """Every market of every game, 20 tokens per request over the game's
-    window. Both sides of a moneyline (``p`` may not be complementary), one
-    side elsewhere."""
-    jobs: dict[str, list[tuple[Path, str, dict]]] = {}
+    """Every market of every game, token by token over the market's window.
+    Both sides of a moneyline (``p`` may not be complementary), one side
+    elsewhere."""
+    jobs: list[tuple[Path, str, dict, str]] = []
     for slug, m in markets(kinds):
         tokens = json.loads(m.get("clobTokenIds") or "[]")
         if (m.get("sportsMarketType") or "moneyline") != "moneyline":
@@ -271,28 +313,21 @@ def archive_prices(session: requests.Session, kinds: set[str] | None) -> None:
         for side, token in enumerate(tokens):
             path = OUT / "prices" / slug / f"{m['id']}_{side}.json.gz"
             if not path.exists():
-                jobs.setdefault(slug, []).append((path, token, m))
-    log.info("%d tokens to fetch in %d games", sum(map(len, jobs.values())), len(jobs))
-    for i, todo in enumerate(jobs.values()):
-        for k in range(0, len(todo), BATCH):
-            group = todo[k : k + BATCH]
-            starts = [
-                _time(m.get("startDate")) or _time(m.get("createdAt"))
-                for *_, m in group
-            ]
-            ends = [
-                _time(m.get("closedTime")) or _time(m.get("endDate")) for *_, m in group
-            ]
-            if not any(starts) or not any(ends):
-                continue
-            start = min(s for s in starts if s)
-            end = max(e for e in ends if e) + timedelta(hours=1)
-            got = batch_history(session, [tok for _, tok, _ in group], start, end)
-            for path, token, m in group:
-                hist = got.get(token, [])
-                write_json(path, {"market": m["id"], "token": token, "history": hist})
-        if i % 50 == 0:
-            log.info("prices: %d of %d games", i, len(jobs))
+                jobs.append((path, token, m, slug))
+    jobs.sort(key=_priority)
+    log.info("%d tokens to fetch in %d games", len(jobs), len({j[3] for j in jobs}))
+    for i, (path, token, m, _slug) in enumerate(jobs):
+        start = _time(m.get("startDate")) or _time(m.get("createdAt"))
+        end = _time(m.get("closedTime")) or _time(m.get("endDate"))
+        if not start or not end:
+            continue
+        hist = price_history(session, token, start, end + timedelta(hours=1))
+        write_json(
+            path,
+            {"market": m["id"], "token": token, "source": PRICES, "history": hist},
+        )
+        if i % 500 == 0:
+            log.info("prices: %d of %d tokens", i, len(jobs))
     log.info("prices done")
 
 
