@@ -1,7 +1,7 @@
 {
  "repo": "mit-ll-responsible-ai/equine",
- "branch": "fix/one-device-inputs",
- "commit": "37827577a488f69db9ded3cebfa49b34abb75d9e",
+ "branch": "fix/temperature-dtype-and-check",
+ "commit": "acd545d29753c278362585d733d255492c40ca74",
  "prs": [
   292,
   295,
@@ -74,7 +74,12 @@
   401,
   402,
   406,
-  407
+  407,
+  408,
+  409,
+  410,
+  411,
+  412
  ],
  "outside_stack": [
   350,
@@ -88,5 +93,5 @@
   404,
   405
  ],
- "resolved_at": "2026-12-17T23:35:44Z"
+ "resolved_at": "2026-12-18T15:58:30Z"
 }

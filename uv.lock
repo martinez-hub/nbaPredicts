@@ -121,8 +121,8 @@ wheels = [
 
 [[package]]
 name = "equine"
-version = "0.1.9.dev129+g37827577a"
-source = { git = "https://github.com/mit-ll-responsible-ai/equine.git?rev=37827577a488f69db9ded3cebfa49b34abb75d9e#37827577a488f69db9ded3cebfa49b34abb75d9e" }
+version = "0.1.9.dev134+gacd545d29"
+source = { git = "https://github.com/mit-ll-responsible-ai/equine.git?rev=acd545d29753c278362585d733d255492c40ca74#acd545d29753c278362585d733d255492c40ca74" }
 dependencies = [
     { name = "beartype" },
     { name = "icontract" },
@@ -420,7 +420,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "equine", git = "https://github.com/mit-ll-responsible-ai/equine.git?rev=37827577a488f69db9ded3cebfa49b34abb75d9e" },
+    { name = "equine", git = "https://github.com/mit-ll-responsible-ai/equine.git?rev=acd545d29753c278362585d733d255492c40ca74" },
     { name = "jax", specifier = ">=0.4.30" },
     { name = "numpy", specifier = ">=2.0" },
     { name = "pandas", specifier = ">=2.2" },
