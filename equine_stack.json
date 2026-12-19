@@ -1,7 +1,7 @@
 {
  "repo": "mit-ll-responsible-ai/equine",
- "branch": "fix/protonet-ood-scores-never-read-the-temperature",
- "commit": "92c70aeb6e870b1d168aadea23ae9025bd992fd6",
+ "branch": "fix/kde-fits-that-cannot-be-scored",
+ "commit": "f022ee44cc63384b2fa3555f7a40a9c8f3d9d70c",
  "prs": [
   292,
   295,
@@ -85,7 +85,10 @@
   415,
   416,
   417,
-  418
+  418,
+  419,
+  420,
+  421
  ],
  "outside_stack": [
   350,
@@ -97,7 +100,8 @@
   394,
   395,
   404,
-  405
+  405,
+  422
  ],
- "resolved_at": "2026-12-19T15:13:53Z"
+ "resolved_at": "2026-12-19T23:42:03Z"
 }
