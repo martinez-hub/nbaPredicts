@@ -19,8 +19,7 @@ from typing import Any
 import pandas as pd
 import requests
 
-from .collect import EASTERN
-from .live import USER_AGENT
+from .collect import EASTERN, USER_AGENT
 
 log = logging.getLogger(__name__)
 
@@ -49,7 +48,6 @@ _GAME_DATE = re.compile(r"\b\d{2}/\d{2}/\d{4}\b")
 # The column header, spaces removed: "Game Date  Game Time  Matchup ..."
 _HEADER = "gamedategametimematchup"
 _SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v"}
-# A plain client label, not a browser's; official.nba.com answers it.
 _HEADERS = {"User-Agent": USER_AGENT}
 
 

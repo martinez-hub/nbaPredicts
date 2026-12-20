@@ -142,7 +142,7 @@ def test_deltas_are_against_the_previous_ten_games():
             "value": values + [1.0] * n,
         }
     )
-    # The mean of up to ten earlier values that are not missing.
+    # The mean of the non-missing values among the ten rows before.
     want = []
     for i, v in enumerate(values):
         earlier = [x for x in values[max(0, i - 10) : i] if not np.isnan(x)]

@@ -185,11 +185,26 @@ def test_logger_on_a_full_disk_alerts_once_and_remembers(tmp_path, monkeypatch):
 
 
 def test_every_client_sends_the_same_plain_user_agent():
-    from nbapredicts import collect, injuries, injury_history, live
+    from nbapredicts import collect, injuries, injury_history
 
-    assert live.USER_AGENT == injury_history.USER_AGENT == "research-client/1.0"
-    assert injuries._HEADERS == {"User-Agent": live.USER_AGENT}
+    assert collect.USER_AGENT == "research-client/1.0"
+    assert live.USER_AGENT == injury_history.USER_AGENT == collect.USER_AGENT
+    assert injuries._HEADERS == {"User-Agent": collect.USER_AGENT}
     assert live.EASTERN == collect.EASTERN == "America/New_York"
+
+
+def test_the_injury_modules_do_not_load_the_live_logger():
+    import subprocess
+    import sys
+
+    code = (
+        "import sys, nbapredicts.injuries, nbapredicts.injury_history; "
+        "print('nbapredicts.live' in sys.modules)"
+    )
+    out = subprocess.run(
+        [sys.executable, "-B", "-c", code], capture_output=True, text=True, check=True
+    )
+    assert out.stdout.strip() == "False"
 
 
 class _Session:

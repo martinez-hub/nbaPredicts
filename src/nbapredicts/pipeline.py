@@ -560,22 +560,32 @@ def track_record(
 # --------------------------------------------------------------------------
 
 
-def winner_info(root: Path, cfg: WinnerConfig) -> dict[str, Any]:
-    """How ``latest.json`` describes the win model: the library's version and
-    commit (``equine_stack.json``, written by scripts/equine_stack_tip.py with
-    the pyproject pin), its encoder and its features."""
-    stack = json.loads((root / "equine_stack.json").read_text())
+def winner_info(
+    cfg: WinnerConfig,
+    trained_on: int,
+    stack_trained_on: int,
+    using_line: int,
+    epochs: int,
+) -> dict[str, Any]:
+    """How ``latest.json`` describes the win model: its encoder, features and
+    training sizes, and the line-anchored model stacked on it."""
     # A noun phrase the page sets inside a sentence; mirroring is its own flag.
     widths = [len(MODEL_FEATURES) + cfg.mirror, *cfg.hidden, cfg.emb_dim]
     embedding = (
         "spectrally normalized residual layers, " if cfg.encoder == "snres" else "MLP "
     ) + "→".join(map(str, widths))
     return {
-        "version": version("equine"),
-        "commit": stack["commit"],
         "embedding": embedding,
         "mirrored": cfg.mirror,
         "features": MODEL_FEATURES,
+        "trained_on": trained_on,
+        "stacked": {
+            "inputs": ["betting line log-odds", "feature model log-odds"],
+            "embedding": "MLP 2→8→4",
+            "trained_on": stack_trained_on,
+            "games_using_line": using_line,
+        },
+        "epochs": epochs,
     }
 
 
@@ -849,17 +859,13 @@ def daily(
             "injuries": injury_source,
         },
         "models": {
-            "winner": {
-                **winner_info(root, config or WinnerConfig()),
-                "trained_on": int(len(train)),
-                "stacked": {
-                    "inputs": ["betting line log-odds", "feature model log-odds"],
-                    "embedding": "MLP 2→8→4",
-                    "trained_on": int(len(stack_train)),
-                    "games_using_line": int(has_line.sum()),
-                },
-                "epochs": wm.epochs_trained,
-            },
+            "winner": winner_info(
+                config or WinnerConfig(),
+                int(len(train)),
+                int(len(stack_train)),
+                int(has_line.sum()),
+                wm.epochs_trained,
+            ),
             "forecast": {
                 "library": "TimesFM",
                 "version": version("timesfm"),

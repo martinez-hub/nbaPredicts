@@ -136,8 +136,8 @@ def _group_ewm(values: pd.Series, keys: pd.Series, span: int) -> pd.Series:
 
 
 def prior_mean(s: pd.Series, n: int = 10) -> pd.Series:
-    """At each position, the mean of the previous ``n`` values that are not
-    missing (the position's own value excluded); NaN with none."""
+    """At each row, the mean of the non-missing values among the ``n`` rows
+    before it (the series shifted by one); NaN where all of them are missing."""
     return s.shift(1).rolling(n, min_periods=1).mean()
 
 

@@ -34,13 +34,12 @@ from urllib.parse import urlparse
 import pandas as pd
 import requests
 
-from .collect import EASTERN, Store
+from .collect import EASTERN, USER_AGENT, Store
 from .espn import ESPNClient
 from .text_log import log_text
 
 log = logging.getLogger(__name__)
 
-USER_AGENT = "research-client/1.0"
 MIN_FREE_BYTES = 5 * 1024**3  # stop writing below 5 GB free on the disk
 WARN_FREE_BYTES = 10 * 1024**3  # warn below 10 GB, before the logger stops
 

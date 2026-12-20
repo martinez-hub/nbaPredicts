@@ -906,18 +906,28 @@ def test_odds_requests_that_fail_are_not_noted_as_without_a_line(tmp_path):
     assert sorted(again.asked) == ["a", "d"]
 
 
-def test_the_public_win_model_block_names_no_library(tmp_path):
+def test_the_public_win_model_block_names_no_library():
     from nbapredicts.pipeline import MODEL_FEATURES, winner_info
     from nbapredicts.winner import WinnerConfig
 
-    (tmp_path / "equine_stack.json").write_text(
-        '{"commit": "c0ffee", "branch": "some/branch", "prs": [1, 2]}'
-    )
-    info = winner_info(tmp_path, WinnerConfig(hidden=(32,), emb_dim=16))
-    # The predictions page reads embedding, mirrored and features here.
-    assert list(info) == ["version", "commit", "embedding", "mirrored", "features"]
-    assert info["commit"] == "c0ffee"
-    assert info["features"] == MODEL_FEATURES
+    info = winner_info(WinnerConfig(hidden=(32,), emb_dim=16), 900, 400, 3, 12)
+    # The predictions page reads embedding, mirrored, features, trained_on and
+    # stacked; nothing that names or pins the library is published.
+    assert list(info) == [
+        "embedding",
+        "mirrored",
+        "features",
+        "trained_on",
+        "stacked",
+        "epochs",
+    ]
     widths = f"{len(MODEL_FEATURES) + 1}→32→16"
     assert info["embedding"] == "spectrally normalized residual layers, " + widths
-    assert "equine" not in str(info).lower()
+    assert info["mirrored"] is True and info["features"] == MODEL_FEATURES
+    assert (info["trained_on"], info["epochs"]) == (900, 12)
+    assert info["stacked"] == {
+        "inputs": ["betting line log-odds", "feature model log-odds"],
+        "embedding": "MLP 2→8→4",
+        "trained_on": 400,
+        "games_using_line": 3,
+    }

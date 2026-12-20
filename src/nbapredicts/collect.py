@@ -26,6 +26,8 @@ from .espn import SEASON_TYPES, ESPNClient, ESPNError
 log = logging.getLogger(__name__)
 
 EASTERN = "America/New_York"
+# Every non-ESPN request sends this plain label, never a browser's User-Agent.
+USER_AGENT = "research-client/1.0"
 FIRST_SEASON = 2013  # 2012-13
 
 GAME_COLS = [
