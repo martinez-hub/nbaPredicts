@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import signal
 from pathlib import Path
 
 import pytest
@@ -76,19 +77,61 @@ def test_tip_is_found_past_the_first_page_of_open_prs(tip, monkeypatch, capsys):
     assert f"{90:040d}" in (tip.ROOT / "pyproject.toml").read_text()
 
 
-def test_a_chain_that_drops_an_open_stacked_pr_keeps_the_pin(tip, monkeypatch, capsys):
+def test_a_pinned_pr_cut_off_from_the_stack_keeps_the_pin(tip, monkeypatch, capsys):
     prs = stack_and_strays(n_stack=5, n_strays=1)
     (tip.ROOT / "equine_stack.json").write_text(
         json.dumps({"commit": "0" * 40, "prs": [1, 2, 3, 4, 5, 6]})
     )
-    # PR 6 is still open but no longer reachable from main.
+    # PR 6 is still open, but its base is no longer a branch of the stack.
     prs.append(pr(6, "elsewhere", "s6"))
     before = (tip.ROOT / "pyproject.toml").read_text()
-    assert run(tip, monkeypatch, prs, "--write") == 1
-    assert "drops open PRs [6]" in capsys.readouterr().out
+    assert run(tip, monkeypatch, prs, "--write") == 0
+    assert "open PRs [6] are cut off from the stack" in capsys.readouterr().out
     assert (tip.ROOT / "pyproject.toml").read_text() == before
     kept = json.loads((tip.ROOT / "equine_stack.json").read_text())
     assert kept["prs"] == [1, 2, 3, 4, 5, 6]
+
+
+def test_an_incomplete_pr_list_keeps_the_pin(tip, monkeypatch, capsys):
+    prs = stack_and_strays(n_stack=5, n_strays=1)
+    (tip.ROOT / "equine_stack.json").write_text(
+        json.dumps({"commit": "0" * 40, "prs": [1, 2, 3, 4, 5]})
+    )
+    # The bottom PR is missing from the list (e.g. it shifted between pages).
+    missing_bottom = [p for p in prs if p["number"] != 1]
+    assert run(tip, monkeypatch, missing_bottom, "--write") == 0
+    assert "open PRs [2, 3, 4, 5] are cut off" in capsys.readouterr().out
+    kept = json.loads((tip.ROOT / "equine_stack.json").read_text())
+    assert kept["prs"] == [1, 2, 3, 4, 5]
+
+
+def test_a_pr_retargeted_to_main_leaves_the_stack(tip, monkeypatch):
+    prs = stack_and_strays(n_stack=5, n_strays=0)
+    (tip.ROOT / "equine_stack.json").write_text(
+        json.dumps({"commit": "0" * 40, "prs": [1, 2, 3, 4, 5, 6]})
+    )
+    prs.append(pr(6, "main", "s6"))  # now a standalone PR on main
+    assert run(tip, monkeypatch, prs, "--write") == 0
+    pinned = json.loads((tip.ROOT / "equine_stack.json").read_text())
+    assert pinned["prs"] == [1, 2, 3, 4, 5]
+    assert pinned["outside_stack"] == [6]
+
+
+def test_a_cycle_of_branches_ends_the_walk(tip, monkeypatch):
+    prs = stack_and_strays(n_stack=2, n_strays=0)
+    prs.append(pr(9, "s2", "main"))  # a back-merge PR from main into the top
+
+    def hung(signum, frame):
+        raise TimeoutError("the stack walk did not end")
+
+    previous = signal.signal(signal.SIGALRM, hung)
+    signal.alarm(5)
+    try:
+        assert run(tip, monkeypatch, prs, "--write") == 0
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+    assert json.loads((tip.ROOT / "equine_stack.json").read_text())["prs"] == [1, 2]
 
 
 def test_merged_prs_leaving_the_stack_still_move_the_pin(tip, monkeypatch):

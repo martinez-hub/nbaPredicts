@@ -59,17 +59,18 @@ def main() -> int:
     for p in same_repo:
         by_base.setdefault(p["base"]["ref"], []).append(p)
 
-    chain, branch = [], "main"
+    chain, branch, seen = [], "main", {"main"}
     while True:
         # Dependabot PRs also target main; the stack is the branch that other
         # PRs build on, so prefer a child that is itself a base.
         children = by_base.get(branch, [])
         children.sort(key=lambda p: (p["head"]["ref"] not in by_base, p["number"]))
-        if not children:
+        if not children or children[0]["head"]["ref"] in seen:
             break
         nxt = children[0]
         chain.append(nxt)
         branch = nxt["head"]["ref"]
+        seen.add(branch)
 
     if not chain:
         # Everything merged: the newest code is main itself.
@@ -107,16 +108,24 @@ def main() -> int:
         if current.get("commit") == sha and current.get("prs") == prs_in_stack:
             print("pin is already at the tip; nothing to do")
             return 0
-        # A PR that left the stack but is still open was retargeted or cut
-        # off from main: the new tip would silently drop its changes.
-        open_numbers = {p["number"] for p in prs}
+        # A pinned PR that is still open but no longer reachable from main
+        # (its base is neither main nor in the chain) means the stack is being
+        # rebuilt, or the PR list came back incomplete: the new tip would drop
+        # its changes. A PR retargeted to main stands alone and is left out.
         stacked = set(prs_in_stack)
-        dropped = [
-            n for n in current.get("prs", []) if n in open_numbers and n not in stacked
-        ]
-        if dropped:
-            print(f"::error::the new chain drops open PRs {dropped}; keeping the pin")
-            return 1
+        cut_off = sorted(
+            p["number"]
+            for p in prs
+            if p["number"] in set(current.get("prs") or [])
+            and p["number"] not in stacked
+            and p["base"]["ref"] != "main"
+        )
+        if cut_off:
+            print(
+                f"::warning::open PRs {cut_off} are cut off from the stack; "
+                "keeping the current pin"
+            )
+            return 0
 
     if args.write:
         stack_file.write_text(
