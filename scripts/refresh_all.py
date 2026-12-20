@@ -37,7 +37,9 @@ It first checks the internal disk (where the live logger writes) and posts
 a notification when space is low. It never touches the project's git, runs
 one at a time (a lock on the internal disk), skips Polymarket while another
 Polymarket archive is running, and posts a notification and stops when the
-SSD is not mounted or cannot be read.
+SSD's project folder cannot be read. launchd starts this script from the SSD,
+so while the SSD is missing it cannot start at all and only launchd's own log
+records the miss.
 """
 
 from __future__ import annotations
@@ -103,7 +105,9 @@ def log(msg: str) -> None:
 def polymarket_busy() -> bool:
     mine = str(os.getpid())
     out = subprocess.run(
-        ["pgrep", "-f", "polymarket_archive.py"], capture_output=True, text=True
+        ["pgrep", "-f", r"(^|[ /])scripts/polymarket_archive\.py( |$)"],
+        capture_output=True,
+        text=True,
     ).stdout.split()
     return any(pid != mine for pid in out)
 

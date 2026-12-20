@@ -386,3 +386,23 @@ def test_starts_without_src_on_the_path():
     )
     src = SCRIPT.parents[1] / "src" / "nbapredicts" / "archive_io.py"
     assert done.stdout.strip() == str(src)
+
+
+def test_polymarket_busy_matches_only_the_archive_script(ra, monkeypatch):
+    import re
+
+    seen = {}
+
+    def fake_run(args, **kw):
+        seen["pattern"] = args[2]
+        return subprocess.CompletedProcess(args, 1, stdout="", stderr="")
+
+    monkeypatch.setattr(ra.subprocess, "run", fake_run)
+    assert ra.polymarket_busy() is False
+    pattern = re.compile(seen["pattern"])
+    assert pattern.search("/x/python scripts/polymarket_archive.py prices")
+    assert pattern.search(
+        "python /Volumes/ExtremeSSD/nbaPredicts/scripts/polymarket_archive.py"
+    )
+    assert not pattern.search("python -m pytest tests/test_polymarket_archive.py")
+    assert not pattern.search("grep -n polymarket_archive.py refresh.log")
