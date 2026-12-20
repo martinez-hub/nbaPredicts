@@ -241,7 +241,10 @@ def _top_sum(values: pd.Series, keys: list[pd.Series]) -> pd.Series:
 
 
 def current_rosters(
-    pv: pd.DataFrame, recent_games: int = 10, espn: pd.DataFrame | None = None
+    pv: pd.DataFrame,
+    recent_games: int = 10,
+    espn: pd.DataFrame | None = None,
+    teams: list[str] | None = None,
 ) -> pd.DataFrame:
     """Each team's current players with their latest value.
 
@@ -250,13 +253,24 @@ def current_rosters(
     player with no history gets the replacement value. Without it, a player
     belongs to the team of his latest appearance if that was one of the
     team's last ``recent_games`` games.
+
+    With ``espn`` and ``teams``, a team in ``teams`` that ``espn`` has no rows
+    for (its roster request failed) gets its roster by the box-score rule,
+    less any player ``espn`` lists on another team.
     """
     latest = pv.sort_values("start").groupby("athlete_id").tail(1)
     if espn is not None and not espn.empty:
         value = latest.set_index("athlete_id")["post_value"]
         roster = espn[["athlete_id", "name", "team_id"]].copy()
         roster["post_value"] = roster["athlete_id"].map(value).fillna(REPLACEMENT_GMSC)
-        return roster
+        missing = set(teams or ()) - set(roster["team_id"])
+        if not missing:
+            return roster
+        box = current_rosters(pv, recent_games)
+        fill = box[
+            box["team_id"].isin(missing) & ~box["athlete_id"].isin(roster["athlete_id"])
+        ]
+        return pd.concat([roster, fill], ignore_index=True)
     team_games_ = pv[["team_id", "game_id", "start"]].drop_duplicates(
         ["team_id", "game_id"]
     )

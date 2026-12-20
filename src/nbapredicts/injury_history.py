@@ -95,12 +95,7 @@ def injury_history(
     ``fetch_day``; today's is the latest report so far, as the run used to
     record it); raises if too few game days have a report."""
     history = daily_reports(release)
-    today = now.tz_convert("America/New_York").date()
-    game_days = sorted(
-        str(d)
-        for d in games.loc[games["status"] == "final", "date"].unique()
-        if date.fromisoformat(first_day) <= d <= today
-    )
+    game_days = _game_days(games, now, first_day)
     # The copy stops at its last refresh, so for the last few game days the
     # league's own cutoff report replaces it; the copy stands in when the
     # league has nothing for a day.
@@ -131,6 +126,33 @@ def injury_history(
     return history[list(COLUMNS)]
 
 
+def _game_days(games: pd.DataFrame, now: pd.Timestamp, first_day: str) -> list[str]:
+    """Days (ET, ``YYYY-MM-DD``) from ``first_day`` to today with a final game."""
+    today = now.tz_convert("America/New_York").date()
+    return sorted(
+        str(d)
+        for d in games.loc[games["status"] == "final", "date"].unique()
+        if date.fromisoformat(first_day) <= d <= today
+    )
+
+
+def missing_recent_days(
+    history: pd.DataFrame,
+    games: pd.DataFrame,
+    now: pd.Timestamp,
+    first_day: str = FIRST_DAY,
+) -> list[str]:
+    """The last ``RECENT_DAYS`` game days that have no report in ``history``.
+
+    ``injury_history`` checks coverage over every game day since
+    ``first_day``, so losing the newest few barely moves that share; on those
+    days every player counts as available.
+    """
+    covered = set(history["day"])
+    recent = _game_days(games, now, first_day)[-RECENT_DAYS:]
+    return [d for d in recent if d not in covered]
+
+
 def load_release(
     cache_dir: Path, last_season: int, max_age_hours: float = 6.0
 ) -> pd.DataFrame:
@@ -151,6 +173,13 @@ def load_release(
             if resp.status_code == 404 and season == last_season:
                 continue  # the new season's file is not out yet
             resp.raise_for_status()
+            # A CDN error page can come with status 200; a parquet file starts
+            # and ends with the magic bytes PAR1.
+            if not (resp.content[:4] == resp.content[-4:] == b"PAR1"):
+                raise RuntimeError(
+                    f"injury report release {season}: the download is not a "
+                    f"parquet file (starts {resp.content[:40]!r})"
+                )
             tmp = path.with_suffix(".tmp")
             tmp.write_bytes(resp.content)
             tmp.rename(path)

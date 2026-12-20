@@ -103,13 +103,13 @@ def test_prediction_log_freezes_started_games(tmp_path):
     first = pd.DataFrame(
         {"game_id": ["1", "2"], "season": [2027] * 2, "p_home": [0.6, 0.4]}
     )
-    log_predictions(store, "predictions", first, ["game_id"], games)
+    log_predictions(store, "predictions", first, games)
 
     games.loc[games["game_id"] == "1", "status"] = "final"
     second = pd.DataFrame(
         {"game_id": ["1", "2"], "season": [2027] * 2, "p_home": [0.9, 0.1]}
     )
-    log_predictions(store, "predictions", second, ["game_id"], games)
+    log_predictions(store, "predictions", second, games)
 
     logged = store.load("predictions").set_index("game_id")["p_home"]
     assert logged["1"] == 0.6  # started: kept the pre-tip prediction
@@ -119,7 +119,7 @@ def test_prediction_log_freezes_started_games(tmp_path):
 def test_prediction_log_ignores_an_empty_slate(tmp_path):
     store = Store(tmp_path)
     games = pd.DataFrame({"game_id": ["1"], "status": ["final"], "season": [2027]})
-    out = log_predictions(store, "predictions", pd.DataFrame(), ["game_id"], games)
+    out = log_predictions(store, "predictions", pd.DataFrame(), games)
     assert out.empty
 
 

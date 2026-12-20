@@ -67,16 +67,28 @@ def report_by_cutoff(day: str) -> tuple[str, bytes] | None:
     start = t.replace(hour=0, minute=0)
     session = requests.Session()
     session.headers.update(_HEADERS)
-    while t >= start:
+    found: tuple[str, bytes] | None = None
+    tried, failed = 0, []
+    while t >= start and found is None:
         url = REPORT_URL.format(stamp=t.strftime("%Y-%m-%d_%I_%M%p"))
+        tried += 1
         try:
             resp = session.get(url, timeout=30)
             if resp.status_code == 200 and resp.content[:4] == b"%PDF":
-                return url, resp.content
+                found = url, resp.content
         except requests.RequestException as err:
-            log.warning("report %s: %s", url, err)
+            failed.append(f"{url}: {err}")
         t -= timedelta(minutes=15)
-    return None
+    if failed:
+        # One line per day: during an outage every candidate fails.
+        log.warning(
+            "report for %s: %d of %d requests failed; last %s",
+            day,
+            len(failed),
+            tried,
+            failed[-1],
+        )
+    return found
 
 
 def backfill(

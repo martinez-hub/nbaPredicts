@@ -292,3 +292,44 @@ def test_apply_pregame_availability_keeps_upcoming_games_live(league):
         == before.loc[last["game_id"], "avail_diff"]
     )
     assert np.isfinite(out.loc[last["game_id"], "avail_delta_home"])
+
+
+def _espn_rosters(pv, skip=()):
+    """ESPN-style roster rows for every team but ``skip``, from the box-score
+    rosters (ESPN lists names, not values)."""
+    box = current_rosters(pv)
+    return box.loc[~box["team_id"].isin(skip), ["team_id", "athlete_id", "name"]]
+
+
+def test_a_missing_espn_roster_falls_back_per_team(league):
+    games, _, player_box = league
+    pv = player_values(player_box, games)
+    teams = sorted(games["home_id"].unique())
+    box = current_rosters(pv)
+    espn = _espn_rosters(pv, skip=["0"]).reset_index(drop=True)
+    # A player traded from team 0 to team 1 is on team 1's ESPN roster.
+    traded = box.loc[box["team_id"] == "0", "athlete_id"].iloc[0]
+    espn = pd.concat(
+        [espn, pd.DataFrame({"team_id": ["1"], "athlete_id": [traded], "name": ["x"]})],
+        ignore_index=True,
+    )
+
+    out = current_rosters(pv, espn=espn, teams=teams)
+
+    filled = out[out["team_id"] == "0"]
+    expected = box[(box["team_id"] == "0") & (box["athlete_id"] != traded)]
+    assert sorted(filled["athlete_id"]) == sorted(expected["athlete_id"])
+    assert (out["athlete_id"] == traded).sum() == 1
+    assert out.loc[out["athlete_id"] == traded, "team_id"].item() == "1"
+    others = out[out["team_id"] != "0"]
+    assert sorted(others["athlete_id"]) == sorted(espn["athlete_id"])
+
+
+def test_a_complete_espn_roster_list_is_used_as_is(league):
+    games, _, player_box = league
+    pv = player_values(player_box, games)
+    teams = sorted(games["home_id"].unique())
+    espn = _espn_rosters(pv).reset_index(drop=True)
+    pd.testing.assert_frame_equal(
+        current_rosters(pv, espn=espn, teams=teams), current_rosters(pv, espn=espn)
+    )
