@@ -9,21 +9,25 @@ from __future__ import annotations
 import numpy as np
 
 
-def paired(y, a, b, rng, n=2000, digits=5):
-    """Mean Brier(a) - Brier(b) and its bootstrap 95% interval.
+def bootstrap(d, *, rng, n=2000, digits=5):
+    """Mean of the per-game differences ``d`` and its bootstrap 95% interval.
 
     ``rng`` is the calling script's own generator: each script draws its
     resamples from it in call order. ``digits=None`` leaves the values
-    unrounded.
+    unrounded. A pandas Series keeps its own mean, which skips NaN.
     """
-    d = (a - y) ** 2 - (b - y) ** 2
-    boots = d[rng.integers(0, len(d), (n, len(d)))].mean(axis=1)
+    boots = np.asarray(d)[rng.integers(0, len(d), (n, len(d)))].mean(axis=1)
     if digits is None:
         return [float(d.mean()), *np.percentile(boots, [2.5, 97.5]).tolist()]
     return [
         round(float(d.mean()), digits),
         *np.round(np.percentile(boots, [2.5, 97.5]), digits).tolist(),
     ]
+
+
+def paired(y, a, b, *, rng, n=2000, digits=5):
+    """Mean Brier(a) - Brier(b) and its bootstrap 95% interval."""
+    return bootstrap((a - y) ** 2 - (b - y) ** 2, rng=rng, n=n, digits=digits)
 
 
 def injury_reports(store):

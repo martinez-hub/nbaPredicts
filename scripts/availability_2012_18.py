@@ -70,17 +70,20 @@ def cbs_status(text: str, game_day: str) -> str | None:
     low = t.lower()
     m = re.search(r"out until at least ([A-Z][a-z]{2})\.? (\d{1,2})", t)
     if m:
-        year = int(game_day[:4])
+        year, day = int(game_day[:4]), pd.Timestamp(game_day)
+        # The page gives no year. A return date can be months ahead but is
+        # rarely stale for long: over 60 days past means next year's, over
+        # 300 days ahead last year's. A date that does not exist in the year
+        # (Feb 29 moved to a non-leap year) is unparseable, so Out.
         try:
             until = pd.Timestamp(f"{m.group(1)} {m.group(2)} {year}")
+            if until - day < pd.Timedelta(days=-60):
+                until = until.replace(year=year + 1)
+            elif until - day > pd.Timedelta(days=300):
+                until = until.replace(year=year - 1)
         except ValueError:
             return "Out"
-        # The page gives no year: take the one within half a year of the game.
-        if until < pd.Timestamp(game_day) - pd.Timedelta(days=180):
-            until = until.replace(year=year + 1)
-        elif until > pd.Timestamp(game_day) + pd.Timedelta(days=180):
-            until = until.replace(year=year - 1)
-        return "Out" if pd.Timestamp(game_day) < until else None
+        return "Out" if day < until else None
     for key, status in (
         ("game time decision", "Questionable"),
         ("questionable", "Questionable"),

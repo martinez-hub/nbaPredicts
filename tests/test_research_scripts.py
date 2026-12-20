@@ -101,11 +101,79 @@ def reference(ref) -> str:
 def test_evalkit_paired_matches_the_reference(load):
     evalkit = load("evalkit")
     rng = np.random.default_rng(0)
-    assert run(lambda y, a, b: evalkit.paired(y, a, b, rng)) == reference(ref_paired)
-    rng = np.random.default_rng(0)
-    assert run(lambda y, a, b: evalkit.paired(y, a, b, rng, digits=None)) == reference(
-        ref_paired_unrounded
+    assert run(lambda y, a, b: evalkit.paired(y, a, b, rng=rng)) == reference(
+        ref_paired
     )
+    rng = np.random.default_rng(0)
+    assert run(
+        lambda y, a, b: evalkit.paired(y, a, b, rng=rng, digits=None)
+    ) == reference(ref_paired_unrounded)
+
+
+def test_evalkit_rng_n_and_digits_are_keyword_only(load):
+    evalkit = load("evalkit")
+    y, a, b = CALLS[0]
+    with pytest.raises(TypeError):
+        evalkit.paired(y, a, b, np.random.default_rng(0))
+    with pytest.raises(TypeError):
+        evalkit.bootstrap(a - b, np.random.default_rng(0))
+
+
+# Reference resamples of an absolute-error difference: kumo_compare's
+# paired_abs, and rapm's inline one on a pandas Series.
+def ref_paired_abs(rng, y, a, b, n=2000):
+    d = np.abs(a - y) - np.abs(b - y)
+    boots = d[rng.integers(0, len(d), (n, len(d)))].mean(axis=1)
+    return [
+        round(float(d.mean()), 4),
+        *np.round(np.percentile(boots, [2.5, 97.5]), 4).tolist(),
+    ]
+
+
+def ref_rapm(rng, d_abs):
+    boots = d_abs.to_numpy()[rng.integers(0, len(d_abs), (2000, len(d_abs)))].mean(
+        axis=1
+    )
+    return [
+        round(float(d_abs.mean()), 4),
+        *np.round(np.percentile(boots, [2.5, 97.5]), 4).tolist(),
+    ]
+
+
+def test_kumo_compare_paired_abs_draws_as_the_reference(load):
+    assert run(load("kumo_compare").paired_abs) == reference(ref_paired_abs)
+
+
+def test_evalkit_bootstrap_on_a_series_matches_rapm(load):
+    """A Series keeps pandas' mean, which skips NaN; the resample does not."""
+    evalkit = load("evalkit")
+    series = [
+        pd.Series(np.abs(a - y) - np.abs(b - y), index=np.arange(len(y)) * 7)
+        for y, a, b in CALLS
+    ]
+    series[1].iloc[3] = np.nan
+    rng = np.random.default_rng(0)
+    new = json.dumps([evalkit.bootstrap(d, rng=rng, digits=4) for d in series])
+    rng = np.random.default_rng(0)
+    assert new == json.dumps([ref_rapm(rng, d) for d in series])
+
+
+def test_rapm_resamples_through_evalkit():
+    tree = ast.parse((SCRIPTS / "rapm.py").read_text())
+    calls = [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Attribute)
+        and n.func.attr == "bootstrap"
+    ]
+    assert len(calls) == 1
+    (call,) = calls
+    assert len(call.args) == 1
+    kw = {k.arg: k.value for k in call.keywords}
+    assert set(kw) == {"rng", "digits"}
+    assert kw["rng"].id == "RNG" and kw["digits"].value == 4
+    assert "RNG.integers" not in ast.unparse(tree)
 
 
 @pytest.mark.parametrize("name", ROUNDED)
@@ -174,6 +242,10 @@ def test_report_readers_go_through_the_helper(name):
         ("Expected to be out until at least Jan 10", "2017-01-05", "Out"),
         ("Expected to be out until at least Dec 10", "2016-12-20", None),
         ("Expected to be out until at least Nov. 3", "2016-11-01", "Out"),
+        # a long absence: the date is months ahead, not last year's
+        ("Expected to be out until at least Nov 15", "2017-04-10", "Out"),
+        # next year's Feb 29 does not exist: unparseable, like a bad date
+        ("Expected to be out until at least Feb 29", "2016-11-01", "Out"),
     ],
 )
 def test_cbs_out_until_across_new_year(load, text, day, status):
@@ -267,6 +339,21 @@ def test_kumo_zscore_matches_the_reference(kumo_infer):
     assert new.tobytes() == ref_own_scale(model, ctx, mask, "cpu").tobytes()
 
 
+def test_kumo_zscore_mean_and_sd_match_the_inline_formula(kumo_infer):
+    ctx, mask = windows()
+    for c in (ctx, ctx.astype(np.float32)):
+        _, mean, sd = kumo_infer.zscore(c, mask)
+        m = mask.astype(bool)
+        n = m.sum(axis=1)
+        raw_mean = np.where(m, c, 0).sum(axis=1) / n
+        raw_sd = (
+            np.sqrt(np.where(m, (c - raw_mean[:, None]) ** 2, 0).sum(axis=1) / n) + 1e-6
+        )
+        assert mean.dtype == raw_mean.dtype and sd.dtype == raw_sd.dtype
+        assert mean.tobytes() == raw_mean.tobytes()
+        assert sd.tobytes() == raw_sd.tobytes()
+
+
 def test_kumo_finetune_takes_zscore_from_kumo_infer():
     tree = ast.parse((SCRIPTS / "kumo_finetune.py").read_text())
     defs = {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
@@ -281,18 +368,21 @@ def test_kumo_finetune_takes_zscore_from_kumo_infer():
         for n in ast.walk(tree)
         if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "zscore"
     ]
-    firsts = [
+    unpacked = [
         n.value
         for n in ast.walk(tree)
-        if isinstance(n, ast.Subscript)
+        if isinstance(n, ast.Assign)
         and isinstance(n.value, ast.Call)
         and getattr(n.value.func, "id", None) == "zscore"
-        and isinstance(n.slice, ast.Constant)
-        and n.slice.value == 0
+        and len(n.targets) == 1
+        and isinstance(n.targets[0], ast.Tuple)
+        and len(n.targets[0].elts) == 3
     ]
     assert ("kumo_infer", "zscore") in imports
     assert "own_scale" not in defs and "zscore" not in defs
-    assert len(calls) == 2 and calls == firsts
+    assert len(calls) == 2 and calls == unpacked
+    # mean and spread come from zscore, not a second computation
+    assert "np.sqrt" not in ast.unparse(tree)
 
 
 def test_pyproject_pin_is_the_one_stack_tip_rewrites():

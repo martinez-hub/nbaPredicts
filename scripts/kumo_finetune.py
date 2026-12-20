@@ -91,16 +91,10 @@ def main() -> None:
     b0 = linear.bias[0].detach().float().cpu().clone()
 
     tr = np.load(work / "train_windows.npz")
-    x, mask, y = zscore(tr["ctx"], tr["mask"])[0], tr["mask"], tr["target"]
+    mask, y = tr["mask"], tr["target"]
+    x, raw_mean, raw_sd = zscore(tr["ctx"], mask)
     feats, mean, std = encode(model, x, mask, device)
     # Window targets in the window's own z-units, then RevIN's.
-    m = mask.astype(bool)
-    n = m.sum(axis=1)
-    raw_mean = np.where(m, tr["ctx"], 0).sum(axis=1) / n
-    raw_sd = (
-        np.sqrt(np.where(m, (tr["ctx"] - raw_mean[:, None]) ** 2, 0).sum(axis=1) / n)
-        + 1e-6
-    )
     z = ((y - raw_mean) / raw_sd - mean) / std
     rng = np.random.default_rng(0)
     order = rng.permutation(len(y))
@@ -144,11 +138,8 @@ def main() -> None:
     preds = dict(np.load(work / "kumo_preds.npz"))
     for part in ("team", "player"):
         ctx, msk = ev[f"{part}_ctx"], ev[f"{part}_mask"]
-        f_ev, mu, sd = encode(model, zscore(ctx, msk)[0], msk, device)
-        mm = msk.astype(bool)
-        nn_ = mm.sum(axis=1)
-        rm = np.where(mm, ctx, 0).sum(axis=1) / nn_
-        rs = np.sqrt(np.where(mm, (ctx - rm[:, None]) ** 2, 0).sum(axis=1) / nn_) + 1e-6
+        z_ev, rm, rs = zscore(ctx, msk)
+        f_ev, mu, sd = encode(model, z_ev, msk, device)
         with torch.no_grad():
             p = (f_ev.float() @ wb + bb).numpy()
             p0 = (f_ev.float() @ w0 + b0).numpy()
