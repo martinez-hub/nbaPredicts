@@ -1,4 +1,4 @@
-"""Archive Polymarket's NBA game prices (1-minute) and trades, kept local.
+"""Archive Polymarket's NBA game prices and trades, kept local.
 
 Polymarket's prices carry timestamps and are free from 2024-25. Its Data API
 keeps 1-minute points for only about a week (5-minute for about two months),
@@ -12,10 +12,15 @@ the repo or the site), requests go one at a time with a plain client name,
 and a refusal stops the run rather than being worked around.
 
     uv run python scripts/polymarket_archive.py events   # find the games
-    uv run python scripts/polymarket_archive.py prices   # 1-minute prices
+    uv run python scripts/polymarket_archive.py prices   # 1- and 5-minute prices
     uv run python scripts/polymarket_archive.py trades   # moneyline trades
 
-Each step skips what is already on disk, so a stopped run resumes.
+Each step skips what is already on disk, so a stopped run resumes. Two
+kinds of saved file are fetched again: an event saved before it settled, and
+a price history saved with no points while the API may still serve them.
+prices and trades count what they saved and what failed, and exit 1 when
+something failed and nothing was saved, when more failed than were saved,
+or when 10 items in a row failed (they stop there).
 """
 
 from __future__ import annotations
@@ -37,7 +42,7 @@ import requests
 from nbapredicts.collect import Store
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from archive_io import atomic_write_text, retry_after  # noqa: E402
+from archive_io import atomic_write_text, retry_after, run_failed  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data_local" / "polymarket"
@@ -49,6 +54,9 @@ GAME_SLUG = re.compile(r"^nba-([a-z]{3})-([a-z]{3})-(\d{4}-\d{2}-\d{2})$")
 PAUSE = 0.25  # seconds between requests: about 4 a second, far under the limits
 USER_AGENT = "research-client/1.0"
 TRADE_FIELDS = ["timestamp", "side", "outcome_index", "price", "size"]
+FAILURES_IN_A_ROW = 10  # the API is down or refusing us: stop, don't wait out each
+RECHECK = timedelta(days=60)  # how long the Data API keeps 5-minute points
+EMPTY_FILE_BYTES = 256  # a saved price history with no points is smaller
 
 log = logging.getLogger("polymarket_archive")
 
@@ -167,10 +175,23 @@ def find_events(session: requests.Session) -> None:
     codes = team_codes(events, teams)
     if len(codes) < 30:
         log.warning("learned codes for %d teams only: %s", len(codes), codes)
+    # A copy saved before its market settled has no closedTime and the
+    # pre-settlement prices; the settled copy replaces it.
+    recent = datetime.now(UTC) - RECHECK
+    replaced = 0
     for e in events:
         path = OUT / "events" / f"{e['slug']}.json.gz"
-        if not path.exists():
-            write_json(path, e)
+        if path.exists():
+            end = _time(e.get("endDate"))
+            if (
+                not e.get("closed")
+                or end is None
+                or end < recent
+                or read_json(path).get("closed")
+            ):
+                continue
+            replaced += 1
+        write_json(path, e)
     # Before the series existed: look each game up by its slug.
     games = Store(ROOT / "data").load("games")
     games = games[(games["status"] == "final") & (games["start"] >= FIRST_DAY)]
@@ -183,6 +204,7 @@ def find_events(session: requests.Session) -> None:
     )
     settled = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=3)
     missing = []
+    unsettled = 0
     for _, g in games.sort_values("start").iterrows():
         if g["game_id"] in was_missing and g["start"] < settled:
             missing.append(g["game_id"])
@@ -199,12 +221,21 @@ def find_events(session: requests.Session) -> None:
             if hits:
                 found = hits[0]
                 break
-        if found:
+        if found and not found.get("closed"):
+            unsettled += 1  # looked up again on the next run
+        elif found:
             write_json(OUT / "events" / f"{found['slug']}.json.gz", found)
             known.add(found["slug"])
         else:
             missing.append(g["game_id"])
-    log.info("%d events on disk; %d games with no event", len(known), len(missing))
+    log.info(
+        "%d events on disk; %d games with no event; %d not settled yet; "
+        "%d saved copies replaced by settled ones",
+        len(known),
+        len(missing),
+        unsettled,
+        replaced,
+    )
     atomic_write_text(missing_path, json.dumps(missing))
 
 
@@ -304,11 +335,28 @@ def _priority(job: tuple[Path, str, dict, str]) -> tuple:
     return (rank, m.group(3) if m else "", job[3])
 
 
-def archive_prices(session: requests.Session, kinds: set[str] | None) -> None:
+def _empty_and_recent(path: Path, m: dict, since: datetime) -> bool:
+    """A saved history with no points, for a market that ended after since,
+    so the Data API may still serve its points."""
+    if path.stat().st_size >= EMPTY_FILE_BYTES:
+        return False
+    end = _time(m.get("closedTime")) or _time(m.get("endDate"))
+    return end is not None and end >= since and not read_json(path)["history"]
+
+
+def archive_prices(
+    session: requests.Session, kinds: set[str] | None
+) -> tuple[int, int, bool]:
     """Every market of every game, token by token over the market's window.
     Both sides of a moneyline (``p`` may not be complementary), one side
-    elsewhere."""
+    elsewhere. Returns (saved, failed, stopped early).
+
+    An empty answer is saved, so the file records the attempt, and counts as
+    a failure; while the market is recent the next runs ask again, and an
+    answer that is still empty then is not counted again."""
+    since = datetime.now(UTC) - RECHECK
     jobs: list[tuple[Path, str, dict, str]] = []
+    again: set[Path] = set()
     for slug, m in markets(kinds):
         tokens = json.loads(m.get("clobTokenIds") or "[]")
         if (m.get("sportsMarketType") or "moneyline") != "moneyline":
@@ -317,21 +365,58 @@ def archive_prices(session: requests.Session, kinds: set[str] | None) -> None:
             path = OUT / "prices" / slug / f"{m['id']}_{side}.json.gz"
             if not path.exists():
                 jobs.append((path, token, m, slug))
+            elif _empty_and_recent(path, m, since):
+                jobs.append((path, token, m, slug))
+                again.add(path)
     jobs.sort(key=_priority)
-    log.info("%d tokens to fetch in %d games", len(jobs), len({j[3] for j in jobs}))
+    log.info(
+        "%d tokens to fetch in %d games (%d saved empty, asked again)",
+        len(jobs),
+        len({j[3] for j in jobs}),
+        len(again),
+    )
+    saved = failed = still_empty = timeless = in_a_row = 0
     for i, (path, token, m, _slug) in enumerate(jobs):
         start = _time(m.get("startDate")) or _time(m.get("createdAt"))
         end = _time(m.get("closedTime")) or _time(m.get("endDate"))
         if not start or not end:
+            timeless += 1
             continue
-        hist = price_history(session, token, start, end + timedelta(hours=1))
+        try:
+            hist = price_history(session, token, start, end + timedelta(hours=1))
+        except Refused:
+            raise
+        except (RuntimeError, requests.RequestException) as err:
+            failed += 1
+            in_a_row += 1
+            log.warning("prices: %s (%s) failed: %s", m["id"], path.name, err)
+            if in_a_row >= FAILURES_IN_A_ROW:
+                log.error("prices: %d tokens in a row failed: stopping", in_a_row)
+                return saved, failed, True
+            continue
+        in_a_row = 0
+        if hist:
+            saved += 1
+        elif path in again:
+            still_empty += 1
+            continue
+        else:
+            failed += 1
         write_json(
             path,
             {"market": m["id"], "token": token, "source": PRICES, "history": hist},
         )
         if i % 500 == 0:
             log.info("prices: %d of %d tokens", i, len(jobs))
-    log.info("prices done")
+    log.info(
+        "prices done: %d saved, %d failed, %d still empty, "
+        "%d without a start or end time",
+        saved,
+        failed,
+        still_empty,
+        timeless,
+    )
+    return saved, failed, False
 
 
 def market_trades(session: requests.Session, condition: str) -> list[dict]:
@@ -345,23 +430,33 @@ def market_trades(session: requests.Session, condition: str) -> list[dict]:
             return rows
 
 
-def archive_trades(session: requests.Session, kinds: set[str] | None) -> None:
+def archive_trades(
+    session: requests.Session, kinds: set[str] | None
+) -> tuple[int, int, bool]:
     """Every fill (taker side once), newest first as served. Only time, side,
-    outcome, price and size are kept: no wallets or names."""
+    outcome, price and size are kept: no wallets or names. Returns (saved,
+    failed, stopped early)."""
     todo = markets(kinds)
     log.info("%d markets", len(todo))
+    saved = failed = in_a_row = 0
     for i, (slug, m) in enumerate(todo):
         path = OUT / "trades" / slug / f"{m['id']}.csv.gz"
         if path.exists() or not m.get("conditionId"):
             continue
         try:
             rows = market_trades(session, m["conditionId"])
-        except (RuntimeError, requests.HTTPError) as err:
-            if isinstance(err, Refused):
-                raise
+        except Refused:
+            raise
+        except (RuntimeError, requests.RequestException) as err:
             # No file is written, so the next run tries this market again.
+            failed += 1
+            in_a_row += 1
             log.warning("trades: skipping %s for now: %s", m["id"], err)
+            if in_a_row >= FAILURES_IN_A_ROW:
+                log.error("trades: %d markets in a row failed: stopping", in_a_row)
+                return saved, failed, True
             continue
+        in_a_row = 0
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
         with gzip.open(tmp, "wt", newline="") as f:
@@ -369,9 +464,11 @@ def archive_trades(session: requests.Session, kinds: set[str] | None) -> None:
             w.writeheader()
             w.writerows(sorted(rows, key=lambda r: r["timestamp"] or 0))
         tmp.rename(path)
+        saved += 1
         if i % 50 == 0:
             log.info("trades: %d of %d markets", i, len(todo))
-    log.info("trades done")
+    log.info("trades done: %d saved, %d failed", saved, failed)
+    return saved, failed, False
 
 
 def main() -> None:
@@ -399,16 +496,21 @@ def main() -> None:
     # "--kinds all" means every market type (trades default to moneylines).
     every = args.kinds == ["all"]
     kinds = set(args.kinds) if args.kinds and not every else None
+    outcome = None
     try:
         if args.step == "events":
             find_events(session)
         elif args.step == "prices":
-            archive_prices(session, kinds)
+            outcome = archive_prices(session, kinds)
         else:
-            archive_trades(session, None if every else kinds or {"moneyline"})
+            outcome = archive_trades(session, None if every else kinds or {"moneyline"})
     except Refused as err:
         log.error("stopped: %s", err)
         sys.exit(2)
+    if outcome:
+        saved, failed, stopped = outcome
+        if stopped or run_failed(saved, failed):
+            sys.exit(1)
 
 
 if __name__ == "__main__":

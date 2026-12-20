@@ -16,7 +16,7 @@ notification naming those steps and exits 1.
     live-sweep       finished live-log days, internal disk -> SSD
     sportsdataverse  release files that changed
     kaggle           datasets with a newer version
-    polymarket       new games: events, 1-minute prices, trades (all markets)
+    polymarket       new games: events, prices (1- and 5-minute), trades (all markets)
     espn_winprob     new final games
     nba_lineups      new game days
     injury_pdfs      new report versions

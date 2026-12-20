@@ -133,3 +133,18 @@ def test_archivers_wait_out_an_http_date_retry_after(
     )
     assert call(mod, session) == expected
     assert any(100 < w <= 120 for w in waits)
+
+
+@pytest.mark.parametrize(
+    "saved, failed, alert",
+    [
+        (0, 0, False),
+        (5, 0, False),
+        (0, 1, True),
+        (3, 2, False),
+        (2, 2, False),
+        (2, 3, True),
+    ],
+)
+def test_run_failed(aio, saved, failed, alert):
+    assert aio.run_failed(saved, failed) is alert

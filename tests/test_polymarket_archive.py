@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import logging
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pandas as pd
 import pytest
+
+from .archive_stubs import StubSession, answer, exit_code
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "polymarket_archive.py"
 
@@ -115,3 +121,222 @@ def test_priority_moneylines_first_then_oldest(pa):
         ("totals", "2026-12-12"),
         ("points", "2026-12-10"),
     ]
+
+
+# --------------------------------------------------------------------------
+# Failures are counted and reach the exit code (stub sessions, no network)
+# --------------------------------------------------------------------------
+
+
+def _iso(when: datetime) -> str:
+    return when.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _market(i: int, end: datetime, kind: str = "totals", **extra) -> dict:
+    return {
+        "id": str(i),
+        "conditionId": f"0x{i}",
+        "sportsMarketType": kind,
+        "clobTokenIds": json.dumps([f"t{i}", f"t{i}-no"]),
+        "startDate": _iso(end - timedelta(days=1)),
+        "closedTime": _iso(end),
+        "closed": True,
+        **extra,
+    }
+
+
+SLUG = "nba-bos-nyk-2026-12-10"
+NOW = datetime.now(UTC)
+
+
+@pytest.fixture()
+def pm(pa, tmp_path, monkeypatch):
+    monkeypatch.setattr(pa, "OUT", tmp_path / "polymarket")
+    pa.OUT.mkdir()
+    monkeypatch.setattr(pa.time, "sleep", lambda seconds: None)
+    return pa
+
+
+def _run(pa, monkeypatch, session, *argv):
+    monkeypatch.setattr(pa.requests, "Session", lambda: session)
+    monkeypatch.setattr(sys, "argv", ["polymarket_archive.py", *argv])
+    return exit_code(pa.main)
+
+
+def _trades_page(method, url, params):
+    if params["condition"] == "0x0":
+        return answer(410)
+    row = {"timestamp": 1, "side": "BUY", "outcome_index": 0, "price": 0.5}
+    return answer(body=json.dumps({"data": [row], "pagination": {}}).encode())
+
+
+def test_trades_that_all_fail_exit_1(pm, monkeypatch):
+    todo = [(SLUG, _market(i, NOW, "moneyline")) for i in range(3)]
+    monkeypatch.setattr(pm, "markets", lambda kinds: todo)
+    session = StubSession(lambda method, url, params: answer(410))
+    assert _run(pm, monkeypatch, session, "trades", "--kinds", "all") == 1
+    assert len(session.calls) == 3
+    assert not list(pm.OUT.rglob("*.csv.gz"))
+
+
+@pytest.mark.parametrize(
+    "argv", [("prices",), ("trades", "--kinds", "all")], ids=["prices", "trades"]
+)
+def test_a_refusal_stops_the_run_with_exit_2(pm, monkeypatch, argv):
+    todo = [(SLUG, _market(i, NOW, "moneyline")) for i in range(3)]
+    monkeypatch.setattr(pm, "markets", lambda kinds: todo)
+    session = StubSession(lambda method, url, params: answer(403))
+    assert _run(pm, monkeypatch, session, *argv) == 2
+    assert len(session.calls) == 1
+
+
+def test_trades_with_most_saved_exit_0(pm, monkeypatch):
+    todo = [(SLUG, _market(i, NOW, "moneyline")) for i in range(3)]
+    monkeypatch.setattr(pm, "markets", lambda kinds: todo)
+    session = StubSession(_trades_page)
+    assert _run(pm, monkeypatch, session, "trades", "--kinds", "all") == 0
+    assert len(list(pm.OUT.rglob("*.csv.gz"))) == 2
+
+
+def test_trades_stop_after_failures_in_a_row(pm, monkeypatch):
+    todo = [(SLUG, _market(i, NOW, "moneyline")) for i in range(30)]
+    monkeypatch.setattr(pm, "markets", lambda kinds: todo)
+    session = StubSession(lambda method, url, params: answer(410))
+    assert _run(pm, monkeypatch, session, "trades", "--kinds", "all") == 1
+    assert len(session.calls) < 30
+
+
+class Prices:
+    """Stands in for price_history: the points to serve, per token."""
+
+    def __init__(self, points=None, fail=()):
+        self.points, self.fail, self.asked = points or {}, set(fail), []
+
+    def __call__(self, session, token, start, end):
+        self.asked.append(token)
+        if token in self.fail:
+            raise RuntimeError(f"{token} kept failing")
+        return list(self.points.get(token, []))
+
+
+def _price_file(pa, i: int):
+    return pa.OUT / "prices" / SLUG / f"{i}_0.json.gz"
+
+
+def test_an_empty_price_answer_fails_and_is_asked_again(pm, monkeypatch):
+    monkeypatch.setattr(pm, "markets", lambda kinds: [(SLUG, _market(1, NOW))])
+    prices = Prices()
+    monkeypatch.setattr(pm, "price_history", prices)
+    session = StubSession(lambda *a: AssertionError("no network"))
+    assert _run(pm, monkeypatch, session, "prices") == 1
+    # Still empty on the next run: asked again, and not a new failure.
+    assert _run(pm, monkeypatch, session, "prices") == 0
+    point = {"t": 1, "p": 0.5, "r": 300}
+    prices.points["t1"] = [point]
+    assert _run(pm, monkeypatch, session, "prices") == 0
+    assert prices.asked == ["t1", "t1", "t1"]
+    assert pm.read_json(_price_file(pm, 1))["history"] == [point]
+
+
+def test_an_old_empty_price_file_is_not_asked_again(pm, monkeypatch):
+    old = NOW - timedelta(days=200)
+    monkeypatch.setattr(pm, "markets", lambda kinds: [(SLUG, _market(1, old))])
+    pm.write_json(_price_file(pm, 1), {"market": "1", "token": "t1", "history": []})
+    prices = Prices()
+    monkeypatch.setattr(pm, "price_history", prices)
+    session = StubSession(lambda *a: AssertionError("no network"))
+    assert _run(pm, monkeypatch, session, "prices") == 0
+    assert prices.asked == []
+
+
+def test_a_failing_token_does_not_stop_the_rest(pm, monkeypatch):
+    todo = [(SLUG, _market(i, NOW)) for i in range(3)]
+    monkeypatch.setattr(pm, "markets", lambda kinds: todo)
+    point = [{"t": 1, "p": 0.5, "r": 60}]
+    prices = Prices({"t1": point, "t2": point}, fail={"t0"})
+    monkeypatch.setattr(pm, "price_history", prices)
+    session = StubSession(lambda *a: AssertionError("no network"))
+    assert _run(pm, monkeypatch, session, "prices") == 0
+    assert sorted(prices.asked) == ["t0", "t1", "t2"]
+    assert not _price_file(pm, 0).exists()
+    assert _price_file(pm, 1).exists() and _price_file(pm, 2).exists()
+
+
+def test_prices_stop_after_failures_in_a_row(pm, monkeypatch):
+    todo = [(SLUG, _market(i, NOW)) for i in range(30)]
+    monkeypatch.setattr(pm, "markets", lambda kinds: todo)
+    prices = Prices(fail={f"t{i}" for i in range(30)})
+    monkeypatch.setattr(pm, "price_history", prices)
+    session = StubSession(lambda *a: AssertionError("no network"))
+    assert _run(pm, monkeypatch, session, "prices") == 1
+    assert len(prices.asked) < 30
+
+
+def test_markets_without_times_are_counted(pm, monkeypatch, caplog):
+    timeless = _market(1, NOW, startDate=None, closedTime=None)
+    monkeypatch.setattr(pm, "markets", lambda kinds: [(SLUG, timeless)])
+    prices = Prices()
+    monkeypatch.setattr(pm, "price_history", prices)
+    caplog.set_level(logging.INFO)
+    session = StubSession(lambda *a: AssertionError("no network"))
+    assert _run(pm, monkeypatch, session, "prices") == 0
+    assert prices.asked == []
+    assert "1 without a start or end time" in caplog.text
+
+
+class _Games:
+    def __init__(self, games):
+        self.games = games
+
+    def __call__(self, path):
+        return self
+
+    def load(self, name):
+        return self.games
+
+
+def _events_setup(pa, monkeypatch, tmp_path, series, games, codes=None):
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "teams.json").write_text("{}")
+    monkeypatch.setattr(pa, "ROOT", tmp_path)
+    monkeypatch.setattr(pa, "Store", _Games(games))
+    monkeypatch.setattr(pa, "series_events", lambda session: series)
+    monkeypatch.setattr(pa, "team_codes", lambda events, teams: codes or {})
+
+
+NO_GAMES = pd.DataFrame(
+    {c: pd.Series([], dtype=object) for c in ("game_id", "status", "date")}
+    | {"start": pd.Series([], dtype="datetime64[ns, UTC]")}
+)
+
+
+def test_a_saved_open_event_is_replaced_once_settled(pm, monkeypatch, tmp_path):
+    path = pm.OUT / "events" / f"{SLUG}.json.gz"
+    saved = {"id": "9", "slug": SLUG, "closed": False, "endDate": _iso(NOW)}
+    pm.write_json(path, saved)
+    _events_setup(pm, monkeypatch, tmp_path, [{**saved, "closed": True}], NO_GAMES)
+    pm.find_events(StubSession(lambda *a: AssertionError("no network")))
+    assert pm.read_json(path)["closed"] is True
+
+
+def test_an_open_event_found_by_slug_is_not_saved(pm, monkeypatch, tmp_path):
+    start = pd.Timestamp(NOW - timedelta(days=1)).tz_convert("UTC")
+    games = pd.DataFrame(
+        {
+            "game_id": ["g1"],
+            "status": ["final"],
+            "start": [start],
+            "date": [start.date()],
+            "away_id": ["1"],
+            "home_id": ["2"],
+        }
+    )
+    _events_setup(pm, monkeypatch, tmp_path, [], games, {"1": "bos", "2": "nyk"})
+
+    def lookup(method, url, params):
+        event = {"id": "5", "slug": params["slug"], "closed": False}
+        return answer(body=json.dumps([event]).encode())
+
+    pm.find_events(StubSession(lookup))
+    assert not list((pm.OUT / "events").glob("*.json.gz"))
+    assert json.loads((pm.OUT / "missing_games.json").read_text()) == []

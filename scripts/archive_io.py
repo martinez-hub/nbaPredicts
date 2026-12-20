@@ -1,5 +1,5 @@
-"""Small helpers the archive scripts share: atomic file writes and the
-Retry-After header."""
+"""Small helpers the archive scripts share: atomic file writes, the
+Retry-After header, and the exit rule for a run with failures."""
 
 from __future__ import annotations
 
@@ -56,3 +56,10 @@ def retry_after(resp, default: float) -> float:
     if not math.isfinite(wait) or wait < 0:
         return float(default)
     return wait
+
+
+def run_failed(saved: int, failed: int) -> bool:
+    """Whether a run should exit non-zero so the daily refresh reports it:
+    something failed and nothing was saved, or more failed than were saved.
+    A run with nothing to fetch (0, 0) is not a failure."""
+    return failed > 0 and (saved == 0 or failed > saved)

@@ -10,8 +10,14 @@ data: it stays in data_local/.
 
     uv run python scripts/injury_pdf_archive.py
 
-The CDN answers a missing file with 403, the same code as a refusal, so the
-run stops if its first 25 requests all fail; later misses are recorded.
+The CDN answers a missing file with 403 (or 404), and those versions are
+recorded as missing. 403 is also its refusal, so a 403 counts as "missing"
+only when the CDN still serves a file: a later version in the same run, or,
+for the 403s after the last file saved, a file the archive already has. The
+run stops (exit 2) after 25 failures in a row, without recording them. Any
+other failure (a 5xx, a 429, a page that is not a PDF, no answer) is left
+for the next run. The run exits 1 when failures outnumber the files saved,
+or when something failed and nothing was saved.
 """
 
 from __future__ import annotations
@@ -27,7 +33,7 @@ import pandas as pd
 import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from archive_io import atomic_write_text  # noqa: E402
+from archive_io import atomic_write_bytes, atomic_write_text, run_failed  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE = ROOT / "data_local" / "sportsdataverse" / "nba_stats_injury_report"
@@ -37,6 +43,7 @@ URL = "https://ak-static.cms.nba.com/referee/injury/{name}"
 SWITCH = pd.Timestamp("2025-12-21")  # 15-minute names from here on
 USER_AGENT = "research-client/1.0"
 PAUSE = 1.0
+STREAK = 25  # failures in a row that stop the run: the CDN is refusing us
 
 log = logging.getLogger("injury_pdf_archive")
 
@@ -49,6 +56,19 @@ def file_name(ts: pd.Timestamp) -> str | None:
     if ts.minute != 30:
         return None
     return f"Injury-Report_{ts:%Y-%m-%d_%I%p}.pdf"
+
+
+def still_served(session: requests.Session) -> bool:
+    """Whether the CDN serves a file this archive already has."""
+    have = sorted(OUT.glob("Injury-Report_*.pdf"))
+    if not have:
+        return False
+    time.sleep(PAUSE)
+    try:
+        resp = session.get(URL.format(name=have[-1].name), timeout=60)
+    except requests.RequestException:
+        return False
+    return resp.status_code == 200 and resp.content[:4] == b"%PDF"
 
 
 def main() -> None:
@@ -71,7 +91,8 @@ def main() -> None:
     log.info("%d versions listed; %d to fetch", len(names), len(todo))
     session = requests.Session()
     session.headers["User-Agent"] = USER_AGENT
-    got = 0
+    got = failed = 0
+    streak: list[str] = []  # names that failed since the last file saved
     for i, name in enumerate(todo):
         time.sleep(PAUSE)
         resp = None
@@ -82,28 +103,52 @@ def main() -> None:
             except requests.RequestException as err:
                 log.warning("%s: %s (retry %d)", name, err, attempt + 1)
                 time.sleep(30 * (attempt + 1))
-        if resp is None:
-            continue  # not marked missing: a later run tries again
-        if resp.status_code == 200 and resp.content[:4] == b"%PDF":
-            (OUT / name).write_bytes(resp.content)
+        status = resp.status_code if resp is not None else "no answer"
+        if status == 200 and resp.content[:4] == b"%PDF":
+            atomic_write_bytes(OUT / name, resp.content)
             got += 1
+            streak = []
         else:
-            missing.add(name)
-            if got == 0 and i + 1 >= 25:
-                atomic_write_text(missing_path, json.dumps(sorted(missing)))
+            if status in (403, 404):
+                missing.add(name)
+            else:
+                failed += 1  # not marked missing: a later run tries again
+                log.warning("%s: %s; tried again next run", name, status)
+            streak.append(name)
+            if len(streak) >= STREAK:
+                atomic_write_text(
+                    missing_path, json.dumps(sorted(missing - set(streak)))
+                )
                 log.error(
-                    "first %d requests all failed (%d): stopping",
-                    i + 1,
-                    resp.status_code,
+                    "%d requests in a row failed (last: %s): stopping",
+                    len(streak),
+                    status,
                 )
                 sys.exit(2)
         if (i + 1) % 500 == 0:
-            atomic_write_text(missing_path, json.dumps(sorted(missing)))
+            atomic_write_text(missing_path, json.dumps(sorted(missing - set(streak))))
             log.info(
                 "%d of %d: %d saved, %d missing", i + 1, len(todo), got, len(missing)
             )
+    unconfirmed = [n for n in streak if n in missing]
+    if unconfirmed and not still_served(session):
+        log.warning(
+            "%d versions answered 403/404 after the last file saved, and a saved "
+            "file is not served either: not recorded",
+            len(unconfirmed),
+        )
+        missing -= set(unconfirmed)
+        failed += len(unconfirmed)
     atomic_write_text(missing_path, json.dumps(sorted(missing)))
-    log.info("saved %d; %d listed versions missing on the CDN", got, len(missing))
+    log.info(
+        "saved %d; %d failed (tried again next run); "
+        "%d listed versions missing on the CDN",
+        got,
+        failed,
+        len(missing),
+    )
+    if run_failed(got, failed):
+        sys.exit(1)
 
 
 if __name__ == "__main__":

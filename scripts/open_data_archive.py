@@ -3,8 +3,10 @@
     uv run python scripts/open_data_archive.py
 
 Run again (the weekly refresh does), a Hugging Face dataset is downloaded
-again only when its revision changed, and each repository pulls its latest
-commit.
+again only when its revision changed, and each repository moves to its
+remote's latest commit. A source that fails (an error answer, a licence that
+changed, a git command that fails) does not stop the others; the run then
+names it and exits 1, so the weekly refresh tries again the next morning.
 
 Hugging Face datasets (licence checked on each card, files from /resolve):
 - minmaxxxer: closing lines and results 2024-25, 2025-26 and 2026-27 odds
@@ -28,10 +30,14 @@ from __future__ import annotations
 
 import logging
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 import requests
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from archive_io import atomic_write_text  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data_local" / "open"
@@ -47,19 +53,23 @@ REPOS = ("shufinskiy/nba_data", "nsandholtz/nba_replay", "dcervone/EPVDemo")
 log = logging.getLogger("open_data_archive")
 
 
-def hf_dataset(s: requests.Session, name: str, licence: str) -> None:
-    info = s.get(f"https://huggingface.co/api/datasets/{name}", timeout=60).json()
+def hf_dataset(s: requests.Session, name: str, licence: str) -> bool:
+    """Bring the local copy to the dataset's current revision; False when it
+    could not be (the licence changed)."""
+    resp = s.get(f"https://huggingface.co/api/datasets/{name}", timeout=60)
+    resp.raise_for_status()
+    info = resp.json()
     card = (info.get("cardData") or {}).get("license")
     if card != licence:
         log.warning("%s: licence is now %r, not %r: skipped", name, card, licence)
-        return
+        return False
     files = [x["rfilename"] for x in info.get("siblings", [])]
     folder = OUT / "huggingface" / name.replace("/", "__")
     revision = info["sha"]
     stamp = folder / ".revision"
     if stamp.exists() and stamp.read_text().strip() == revision:
         log.info("%s: unchanged", name)
-        return
+        return True
     for f in files:
         if f == ".gitattributes":
             continue
@@ -74,37 +84,68 @@ def hf_dataset(s: requests.Session, name: str, licence: str) -> None:
         tmp.write_bytes(resp.content)
         tmp.rename(dest)
         time.sleep(0.2)
-    stamp.write_text(revision)
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(stamp, revision)
     log.info("%s: %d files at revision %s", name, len(files), revision[:8])
+    return True
 
 
-def repo(name: str) -> None:
+def git(name: str, where: Path, verb: str, *args: str) -> bool:
+    cmd = ["git", "-C", str(where), verb, *args]
+    done = subprocess.run(cmd, capture_output=True, text=True)
+    if done.returncode:
+        log.warning("%s: git %s failed: %s", name, verb, done.stderr.strip())
+    return done.returncode == 0
+
+
+def repo(name: str) -> bool:
+    """Clone the repository, or move the clone to the remote's latest commit.
+
+    The clones are shallow (depth 1), and a shallow clone cannot always
+    fast-forward (after the remote rewrites its history, a pull fails every
+    time), so the latest commit is fetched and checked out with a hard reset."""
     dest = OUT / "github" / name.replace("/", "__")
     if dest.exists():
-        done = subprocess.run(
-            ["git", "-C", str(dest), "pull", "-q", "--ff-only"],
-            capture_output=True,
-            text=True,
-        )
-        if done.returncode:
-            log.warning("%s: pull failed: %s", name, done.stderr.strip())
-        else:
-            log.info("%s: up to date", name)
-        return
+        if not (
+            git(name, dest, "fetch", "-q", "--depth", "1", "origin", "HEAD")
+            and git(name, dest, "reset", "-q", "--hard", "FETCH_HEAD")
+        ):
+            return False
+        log.info("%s: up to date", name)
+        return True
     dest.parent.mkdir(parents=True, exist_ok=True)
     url = f"https://github.com/{name}.git"
-    subprocess.run(["git", "clone", "-q", "--depth", "1", url, str(dest)], check=True)
+    if not git(name, dest.parent, "clone", "-q", "--depth", "1", url, str(dest)):
+        return False
     log.info("%s: cloned", name)
+    return True
 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     s = requests.Session()
     s.headers["User-Agent"] = USER_AGENT
+    failed = []
     for name, licence in HF_DATASETS.items():
-        hf_dataset(s, name, licence)
+        try:
+            ok = hf_dataset(s, name, licence)
+        except (requests.RequestException, ValueError, KeyError) as err:
+            log.warning("%s: %s", name, err)
+            ok = False
+        if not ok:
+            failed.append(name)
     for name in REPOS:
-        repo(name)
+        try:
+            ok = repo(name)
+        except OSError as err:
+            log.warning("%s: %s", name, err)
+            ok = False
+        if not ok:
+            failed.append(name)
+    if failed:
+        log.error("not refreshed: %s", ", ".join(failed))
+        sys.exit(1)
+    log.info("all %d sources current", len(HF_DATASETS) + len(REPOS))
 
 
 if __name__ == "__main__":
