@@ -118,8 +118,8 @@ def test_a_pr_retargeted_to_main_leaves_the_stack(tip, monkeypatch):
 
 
 def test_a_cycle_of_branches_ends_the_walk(tip, monkeypatch):
-    prs = stack_and_strays(n_stack=2, n_strays=0)
-    prs.append(pr(9, "s2", "main"))  # a back-merge PR from main into the top
+    prs = stack_and_strays(n_stack=3, n_strays=0)
+    prs.append(pr(9, "s2", "main"))  # a back-merge PR from main, beside PR 3
 
     def hung(signum, frame):
         raise TimeoutError("the stack walk did not end")
@@ -131,6 +131,16 @@ def test_a_cycle_of_branches_ends_the_walk(tip, monkeypatch):
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGALRM, previous)
+    assert json.loads((tip.ROOT / "equine_stack.json").read_text())["prs"] == [1, 2, 3]
+
+
+def test_a_null_pr_list_in_the_pin_file_is_read_as_empty(tip, monkeypatch):
+    (tip.ROOT / "equine_stack.json").write_text(
+        json.dumps({"commit": None, "prs": None})
+    )
+    assert (
+        run(tip, monkeypatch, stack_and_strays(n_stack=2, n_strays=0), "--write") == 0
+    )
     assert json.loads((tip.ROOT / "equine_stack.json").read_text())["prs"] == [1, 2]
 
 

@@ -63,9 +63,9 @@ def main() -> int:
     while True:
         # Dependabot PRs also target main; the stack is the branch that other
         # PRs build on, so prefer a child that is itself a base.
-        children = by_base.get(branch, [])
+        children = [c for c in by_base.get(branch, []) if c["head"]["ref"] not in seen]
         children.sort(key=lambda p: (p["head"]["ref"] not in by_base, p["number"]))
-        if not children or children[0]["head"]["ref"] in seen:
+        if not children:
             break
         nxt = children[0]
         chain.append(nxt)
