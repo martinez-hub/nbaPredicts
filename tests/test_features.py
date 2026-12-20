@@ -5,23 +5,17 @@ import pandas as pd
 
 from nbapredicts.features import (
     FEATURES,
-    build_features,
     current_rosters,
     elo_ratings,
     player_values,
     team_state,
 )
-
-
-def features_for(games, team_box, player_box, upcoming=()):
-    pv = player_values(player_box, games)
-    state = team_state(games, team_box, pv, list(upcoming))
-    return build_features(games, state, list(upcoming)).set_index("game_id")
+from tests.conftest import league_features
 
 
 def test_features_do_not_see_the_game_or_later_games(league):
     games, team_box, player_box = league
-    base = features_for(games, team_box, player_box)
+    base = league_features(games, team_box, player_box).set_index("game_id")
 
     # Rewrite the result and box score of every game from the cut onward.
     cut = games["start"].sort_values().iloc[len(games) // 2]
@@ -30,7 +24,7 @@ def test_features_do_not_see_the_game_or_later_games(league):
     g2.loc[g2["game_id"].isin(later), ["home_pts", "away_pts"]] = [80.0, 140.0]
     t2.loc[t2["game_id"].isin(later), ["pts", "fga", "tov"]] = [99.0, 120.0, 30.0]
     p2.loc[p2["game_id"].isin(later), "pts"] = 50.0
-    changed = features_for(g2, t2, p2)
+    changed = league_features(g2, t2, p2).set_index("game_id")
 
     # Everything up to and including the first rewritten game is unchanged.
     upto = games.loc[games["start"] <= cut, "game_id"]
@@ -56,10 +50,10 @@ def test_upcoming_game_features_match_a_final_game_built_the_same_way(league):
     ]
     t2 = team_box[team_box["game_id"] != last["game_id"]]
     p2 = player_box[player_box["game_id"] != last["game_id"]]
-    as_final = features_for(games, team_box, player_box).loc[last["game_id"]]
-    as_upcoming = features_for(g2, t2, p2, upcoming=[last["game_id"]]).loc[
-        last["game_id"]
-    ]
+    final = league_features(games, team_box, player_box)
+    upcoming = league_features(g2, t2, p2, upcoming=[last["game_id"]])
+    as_final = final.set_index("game_id").loc[last["game_id"]]
+    as_upcoming = upcoming.set_index("game_id").loc[last["game_id"]]
     # Availability differs by construction (box score vs. roster); the rest is
     # pre-game state and must be identical.
     same = [f for f in FEATURES if not f.startswith("avail")]
@@ -229,7 +223,7 @@ def test_apply_pregame_availability_replaces_the_three_features(league):
 
     games, team_box, player_box = league
     player_box = player_box.assign(name=player_box["athlete_id"].map(_letters))
-    feats = features_for(games, team_box, player_box).reset_index()
+    feats = league_features(games, team_box, player_box)
     teams = {f"Team {t}": t for t in games["home_id"].unique()}
     pv = player_values(player_box, games)
     empty = pd.DataFrame(columns=["team", "player", "status", "day"])
@@ -280,7 +274,7 @@ def test_apply_pregame_availability_keeps_upcoming_games_live(league):
     ]
     t2 = team_box[team_box["game_id"] != last["game_id"]]
     p2 = player_box[player_box["game_id"] != last["game_id"]]
-    feats = features_for(g2, t2, p2, upcoming=[last["game_id"]]).reset_index()
+    feats = league_features(g2, t2, p2, upcoming=[last["game_id"]])
     teams = {f"Team {t}": t for t in games["home_id"].unique()}
     empty = pd.DataFrame(columns=["team", "player", "status", "day"])
     pre = pregame_availability(player_values(p2, g2), g2, empty, teams)

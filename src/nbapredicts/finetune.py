@@ -48,11 +48,7 @@ class FinetuneConfig:
 
 
 def _windows(
-    series: Sequence[np.ndarray],
-    ends: Sequence[np.ndarray],
-    n: int,
-    context: int,
-    rng: np.random.Generator,
+    ends: Sequence[np.ndarray], n: int, rng: np.random.Generator
 ) -> list[tuple[int, int]]:
     """Sample (series index, end index) pairs; ``ends[i]`` lists allowed ends."""
     pool = [(i, int(e)) for i, es in enumerate(ends) for e in es]
@@ -179,7 +175,7 @@ def finetune_point_head(
     rng = np.random.default_rng(config.seed)
     torch.manual_seed(config.seed)
     context = 512
-    picks = _windows(series, ends, config.windows, context, rng)
+    picks = _windows(ends, config.windows, rng)
     x, m, y, ym = _build(series, picks, context, module.p, limit)
     log.info("fine-tune: %d windows, %d target values", len(picks), int(ym.sum()))
 

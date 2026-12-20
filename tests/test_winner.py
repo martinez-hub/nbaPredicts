@@ -4,24 +4,16 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from nbapredicts.collect import Store
-from nbapredicts.features import build_features, player_values, team_state
-from nbapredicts.pipeline import log_predictions
 from nbapredicts.winner import WinnerConfig, WinnerModel, fit, mirror_rule, mirrored
+from tests.conftest import league_features
 
 FAST = WinnerConfig(
     hidden=(16,), emb_dim=8, random_features=64, max_epochs=5, batch_size=64
 )
 
 
-def league_features(league):
-    games, team_box, player_box = league
-    pv = player_values(player_box, games)
-    return build_features(games, team_state(games, team_box, pv, []), [])
-
-
 def test_fit_predicts_probabilities_and_novelty(league):
-    feats = league_features(league)
+    feats = league_features(*league)
     wm = fit(feats, FAST)
     out = wm.predict(feats)
     assert out["p_home"].between(0, 1).all()
@@ -32,7 +24,7 @@ def test_fit_predicts_probabilities_and_novelty(league):
 def test_learns_the_strength_signal():
     from tests.conftest import make_league
 
-    feats = league_features(make_league(n_teams=10, n_days=150, seed=1))
+    feats = league_features(*make_league(n_teams=10, n_days=150, seed=1))
     train = feats[feats["season"] == 2024]
     test = feats[feats["season"] == 2025]
     wm = fit(train, WinnerConfig(max_epochs=15, random_features=256))
@@ -42,7 +34,7 @@ def test_learns_the_strength_signal():
 
 
 def test_saved_model_round_trips(league, tmp_path):
-    feats = league_features(league)
+    feats = league_features(*league)
     wm = fit(feats, FAST)
     wm.save(tmp_path)
     loaded = WinnerModel.load(tmp_path)
@@ -61,7 +53,7 @@ def test_every_model_feature_reads_from_the_away_side():
 
 
 def test_mirroring_twice_gives_the_game_back(league):
-    feats = league_features(league)
+    feats = league_features(*league)
     from nbapredicts.features import FEATURES
 
     back = mirrored(mirrored(feats, FEATURES), FEATURES)
@@ -72,7 +64,7 @@ def test_mirroring_twice_gives_the_game_back(league):
 
 
 def test_the_away_side_gets_the_other_chance(league):
-    feats = league_features(league)
+    feats = league_features(*league)
     wm = fit(feats, FAST)
     p = wm.predict(feats)["p_home"].to_numpy()
     p_away = wm.predict(mirrored(feats, wm.features))["p_home"].to_numpy()
@@ -85,42 +77,10 @@ def test_the_stack_keeps_a_plain_head(league):
     from nbapredicts.stack import STACK_CONFIG
 
     assert not STACK_CONFIG.mirror and STACK_CONFIG.encoder == "mlp"
-    feats = league_features(league).assign(mkt=0.0)
+    feats = league_features(*league).assign(mkt=0.0)
     feats["s1"] = feats["elo_diff"] / 100
     wm = fit(feats, STACK_CONFIG, ["mkt", "s1"])
     assert isinstance(wm.model.embedding_model, eq.MLP) and not wm.mirror
-
-
-def test_prediction_log_freezes_started_games(tmp_path):
-    store = Store(tmp_path)
-    games = pd.DataFrame(
-        {
-            "game_id": ["1", "2"],
-            "status": ["scheduled", "scheduled"],
-            "season": [2027] * 2,
-        }
-    )
-    first = pd.DataFrame(
-        {"game_id": ["1", "2"], "season": [2027] * 2, "p_home": [0.6, 0.4]}
-    )
-    log_predictions(store, "predictions", first, games)
-
-    games.loc[games["game_id"] == "1", "status"] = "final"
-    second = pd.DataFrame(
-        {"game_id": ["1", "2"], "season": [2027] * 2, "p_home": [0.9, 0.1]}
-    )
-    log_predictions(store, "predictions", second, games)
-
-    logged = store.load("predictions").set_index("game_id")["p_home"]
-    assert logged["1"] == 0.6  # started: kept the pre-tip prediction
-    assert logged["2"] == 0.1  # not started: refreshed
-
-
-def test_prediction_log_ignores_an_empty_slate(tmp_path):
-    store = Store(tmp_path)
-    games = pd.DataFrame({"game_id": ["1"], "status": ["final"], "season": [2027]})
-    out = log_predictions(store, "predictions", pd.DataFrame(), games)
-    assert out.empty
 
 
 def test_stacked_model_follows_an_informative_line():
@@ -128,7 +88,7 @@ def test_stacked_model_follows_an_informative_line():
     from nbapredicts.stack import StackedWinner
     from tests.conftest import make_league
 
-    feats = league_features(make_league(n_teams=10, n_days=150, seed=2))
+    feats = league_features(*make_league(n_teams=10, n_days=150, seed=2))
     # A sharp "market": the Elo probability, which the features only partly see.
     feats["p_close"] = elo_probability(feats)
     train = feats[feats["season"] == 2024]
@@ -142,7 +102,7 @@ def test_stacked_model_follows_an_informative_line():
 def test_backtest_runs_with_the_mirrored_model(league):
     from nbapredicts.backtest import backtest_winner
 
-    feats = league_features(league)
+    feats = league_features(*league)
     out = backtest_winner(feats, [2025], config=FAST)
     season = out["seasons"][0]
     assert {"equine_gp", "logistic", "elo"} <= set(season)

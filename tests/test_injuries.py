@@ -85,3 +85,36 @@ def test_a_failing_official_report_falls_back_to_espn(monkeypatch):
     )
     assert source == "ESPN"
     assert injuries["p_play"].tolist() == [0.0]
+
+
+def test_latest_report_is_the_newest_published_by_now(monkeypatch):
+    from nbapredicts import injuries
+
+    pdf = "https://ak-static.cms.nba.com/referee/injury/Injury-Report_2026-10-27_{}.pdf"
+    names = ["12_15AM", "11_45AM", "05PM", "05_30PM", "06_15PM"]
+    asked = []
+
+    class Page:
+        text = " ".join(f'<a href="{pdf.format(n)}">' for n in names)
+
+        def raise_for_status(self) -> None:
+            pass
+
+    def get(url, headers, timeout):
+        asked.append((url, headers))
+        return Page()
+
+    monkeypatch.setattr(injuries.requests, "get", get)
+    # 6:00 PM EDT: the 6:15 PM report is not out yet.
+    evening = injuries.latest_report_url(2027, pd.Timestamp("2026-10-27T22:00Z"))
+    assert evening == pdf.format("05_30PM")
+    # 12:30 AM EDT: only the 12:15 AM report is.
+    night = injuries.latest_report_url(2027, pd.Timestamp("2026-10-27T04:30Z"))
+    assert night == pdf.format("12_15AM")
+    # 5:10 PM EDT: a name with the hour only is on the hour.
+    five = injuries.latest_report_url(2027, pd.Timestamp("2026-10-27T21:10Z"))
+    assert five == pdf.format("05PM")
+    assert asked[0] == (
+        "https://official.nba.com/nba-injury-report-2026-27-season/",
+        {"User-Agent": "research-client/1.0"},
+    )

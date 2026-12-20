@@ -334,3 +334,26 @@ def test_a_report_search_with_only_missing_files_is_quiet(monkeypatch, caplog):
         found = backfill.report_by_cutoff("2026-01-14")
     assert found is not None and found[0].endswith("_05_45PM.pdf")
     assert [r for r in caplog.records if r.name == "nbapredicts.backfill"] == []
+
+
+def test_a_league_report_day_gets_the_season_it_belongs_to(monkeypatch):
+    from datetime import date
+
+    from nbapredicts import backfill, injuries
+    from nbapredicts.collect import current_season
+
+    url = "https://ak-static.cms.nba.com/referee/injury/Injury-Report_{}_05_30PM.pdf"
+    monkeypatch.setattr(
+        backfill, "report_by_cutoff", lambda day: (url.format(day), b"")
+    )
+    monkeypatch.setattr(
+        injuries,
+        "parse_report",
+        lambda pdf, names: pd.DataFrame({"team": ["Boston Celtics"], "player": ["A"]}),
+    )
+    fetch = ih.league_fetcher({"2": {"name": "Boston Celtics"}})
+    for month in range(1, 13):
+        day = f"2026-{month:02d}-15"
+        want = 2027 if month >= 8 else 2026  # seasons tip off in October
+        assert fetch(day)["season"].tolist() == [want]
+        assert current_season(date(2026, month, 15)) == want

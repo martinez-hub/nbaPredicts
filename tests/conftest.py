@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 
 from nbapredicts.collect import PLAYER_STAT_COLS
+from nbapredicts.features import build_features, player_values, team_state
 
 
 def make_league(
@@ -95,6 +96,13 @@ def make_league(
                         row.update(stats)
                         player_rows.append(row)
     return pd.DataFrame(games), pd.DataFrame(team_rows), pd.DataFrame(player_rows)
+
+
+def league_features(games, team_box, player_box, upcoming=()) -> pd.DataFrame:
+    """``build_features`` for a league's tables, with ``upcoming`` game ids."""
+    pv = player_values(player_box, games)
+    state = team_state(games, team_box, pv, list(upcoming))
+    return build_features(games, state, list(upcoming))
 
 
 @pytest.fixture

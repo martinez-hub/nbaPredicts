@@ -115,3 +115,44 @@ def test_stint_ratings_never_see_their_own_month(league):
     assert nxt > cut and not np.allclose(
         base[base["month"] == nxt]["rating"], changed[changed["month"] == nxt]["rating"]
     )
+
+
+def test_deltas_are_against_the_previous_ten_games():
+    from nbapredicts.features import apply_pregame_availability
+    from nbapredicts.impact import apply_impact
+
+    # Team "a" hosts "b" 13 times; one value is missing.
+    n = 13
+    values = [float(v) for v in (5, 1, 4, np.nan, 2, 8, 6, 3, 9, 7, 0, 2, 4)]
+    feats = pd.DataFrame(
+        {
+            "game_id": [str(i) for i in range(n)],
+            "start": pd.date_range("2026-01-01T00:30Z", periods=n, freq="D"),
+            "home_id": "a",
+            "away_id": "b",
+            "h_avail": 0.0,
+            "a_avail": 0.0,
+            "avail_diff": 0.0,
+        }
+    )
+    rows = pd.DataFrame(
+        {
+            "game_id": feats["game_id"].tolist() * 2,
+            "team_id": ["a"] * n + ["b"] * n,
+            "value": values + [1.0] * n,
+        }
+    )
+    # The mean of up to ten earlier values that are not missing.
+    want = []
+    for i, v in enumerate(values):
+        earlier = [x for x in values[max(0, i - 10) : i] if not np.isnan(x)]
+        want.append(0.0 if np.isnan(v) or not earlier else v - np.mean(earlier))
+
+    imp = apply_impact(feats, rows.rename(columns={"value": "impact_pre"}))
+    np.testing.assert_allclose(imp["impact_delta_home"], want, rtol=0, atol=1e-12)
+    assert (imp["impact_delta_away"].iloc[1:] == 0.0).all()
+    # A game without a pre-game value keeps its live one (0 here), measured
+    # against the team's last ten pre-game values.
+    want[3] = 0.0 - np.nanmean(values[-10:])
+    pre = apply_pregame_availability(feats, rows.rename(columns={"value": "avail_pre"}))
+    np.testing.assert_allclose(pre["avail_delta_home"], want, rtol=0, atol=1e-12)

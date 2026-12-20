@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import version
 from pathlib import Path
@@ -385,15 +384,11 @@ def log_predictions(
 
 
 def _finite(x: Any) -> Any:
-    if isinstance(x, float) and not math.isfinite(x):
-        return None
-    if isinstance(x, (np.floating,)):
-        return None if not np.isfinite(x) else round(float(x), 4)
-    if isinstance(x, float):
-        return round(x, 4)
-    if isinstance(x, (np.integer,)):
+    if isinstance(x, (float, np.floating)):
+        return round(float(x), 4) if np.isfinite(x) else None
+    if isinstance(x, np.integer):
         return int(x)
-    if isinstance(x, (np.bool_,)):
+    if isinstance(x, np.bool_):
         return bool(x)
     return x
 
@@ -404,6 +399,15 @@ def _clean(obj: Any) -> Any:
     if isinstance(obj, (list, tuple)):
         return [_clean(v) for v in obj]
     return _finite(obj)
+
+
+def _pts_mae(
+    df: pd.DataFrame, home: str = "pred_home_pts", away: str = "pred_away_pts"
+) -> float:
+    """Mean absolute error of the ``home`` and ``away`` points columns."""
+    return float(
+        pd.concat([df[home] - df["home_pts"], df[away] - df["away_pts"]]).abs().mean()
+    )
 
 
 def track_record(
@@ -433,19 +437,13 @@ def track_record(
         else pd.Series(False, index=scored.index)
     )
     scored = scored.assign(backfilled=backfilled)
-    pts_err = pd.concat(
-        [
-            scored["pred_home_pts"] - scored["home_pts"],
-            scored["pred_away_pts"] - scored["away_pts"],
-        ]
-    ).abs()
     record: dict[str, Any] = {
         "season": season_label(season),
         "n": int(len(scored)),
         "correct": int(correct.sum()),
         "accuracy": float(correct.mean()),
         "brier": float(((scored["p_home"] - y) ** 2).mean()),
-        "team_pts_mae": float(pts_err.mean()),
+        "team_pts_mae": _pts_mae(scored),
     }
     if backfilled.any():
         record["backfilled"] = int(backfilled.sum())
@@ -458,26 +456,8 @@ def track_record(
         # split by the winner pick), on the rows that log both.
         raw = scored.dropna(subset=["tfm_home_pts", "tfm_away_pts"])
         if not raw.empty:
-            record["team_pts_mae_tfm"] = float(
-                pd.concat(
-                    [
-                        raw["tfm_home_pts"] - raw["home_pts"],
-                        raw["tfm_away_pts"] - raw["away_pts"],
-                    ]
-                )
-                .abs()
-                .mean()
-            )
-            record["team_pts_mae_split"] = float(
-                pd.concat(
-                    [
-                        raw["pred_home_pts"] - raw["home_pts"],
-                        raw["pred_away_pts"] - raw["away_pts"],
-                    ]
-                )
-                .abs()
-                .mean()
-            )
+            record["team_pts_mae_tfm"] = _pts_mae(raw, "tfm_home_pts", "tfm_away_pts")
+            record["team_pts_mae_split"] = _pts_mae(raw)
             record["team_pts_n_split"] = int(len(raw))
     if "p_market" in scored:
         both = scored.dropna(subset=["p_market"])
@@ -580,6 +560,25 @@ def track_record(
 # --------------------------------------------------------------------------
 
 
+def winner_info(root: Path, cfg: WinnerConfig) -> dict[str, Any]:
+    """How ``latest.json`` describes the win model: the library's version and
+    commit (``equine_stack.json``, written by scripts/equine_stack_tip.py with
+    the pyproject pin), its encoder and its features."""
+    stack = json.loads((root / "equine_stack.json").read_text())
+    # A noun phrase the page sets inside a sentence; mirroring is its own flag.
+    widths = [len(MODEL_FEATURES) + cfg.mirror, *cfg.hidden, cfg.emb_dim]
+    embedding = (
+        "spectrally normalized residual layers, " if cfg.encoder == "snres" else "MLP "
+    ) + "→".join(map(str, widths))
+    return {
+        "version": version("equine"),
+        "commit": stack["commit"],
+        "embedding": embedding,
+        "mirrored": cfg.mirror,
+        "features": MODEL_FEATURES,
+    }
+
+
 def daily(
     root: Path,
     store: Store,
@@ -653,22 +652,16 @@ def daily(
 
     state = team_state(games, team_box, pv, upcoming_ids, injuries, rosters)
     feats = build_features(games, state, upcoming_ids)
+    team_ids = {t["name"]: tid for tid, t in teams.items()}
     # Past games' availability as it was knowable before tip-off (roster and
     # that day's official injury report), matching what upcoming games get.
     feats = apply_pregame_availability(
-        feats,
-        pregame_availability(
-            pv,
-            games,
-            reports,
-            {t["name"]: tid for tid, t in teams.items()},
-        ),
+        feats, pregame_availability(pv, games, reports, team_ids)
     )
 
     # Minutes-weighted player impact: past games as knowable before tip-off,
     # upcoming games from today's rosters and report.
     ratings = monthly_ratings(player_box, games, store.load("stints"))
-    team_ids = {t["name"]: tid for tid, t in teams.items()}
     feats = apply_impact(
         feats,
         pd.concat(
@@ -843,14 +836,6 @@ def daily(
             }
         )
 
-    # Written by scripts/equine_stack_tip.py alongside the pyproject pin.
-    stack = json.loads((root / "equine_stack.json").read_text())
-    cfg = config or WinnerConfig()
-    # A noun phrase the page sets inside a sentence; mirroring is its own flag.
-    widths = [len(MODEL_FEATURES) + cfg.mirror, *cfg.hidden, cfg.emb_dim]
-    embedding_desc = (
-        "spectrally normalized residual layers, " if cfg.encoder == "snres" else "MLP "
-    ) + "→".join(map(str, widths))
     finals = games[games["status"] == "final"]
     payload = {
         "generated_at": stamp,
@@ -865,15 +850,7 @@ def daily(
         },
         "models": {
             "winner": {
-                "library": "EQUINE",
-                "version": version("equine"),
-                "commit": stack["commit"],
-                "branch": stack["branch"],
-                "prs": stack["prs"],
-                "head": "EquineGP: Laplace GP over random Fourier features",
-                "embedding": embedding_desc,
-                "mirrored": cfg.mirror,
-                "features": MODEL_FEATURES,
+                **winner_info(root, config or WinnerConfig()),
                 "trained_on": int(len(train)),
                 "stacked": {
                     "inputs": ["betting line log-odds", "feature model log-odds"],

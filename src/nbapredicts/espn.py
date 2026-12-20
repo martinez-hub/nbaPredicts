@@ -1,13 +1,21 @@
-"""Client for ESPN's public NBA JSON endpoints.
+"""Client for ESPN's public NBA JSON endpoints, all keyless.
 
-Three endpoints are used, all keyless:
+Site API endpoints (``BASE``):
 
 - ``teams``: the 30 franchises and their ESPN ids.
 - ``teams/{id}/schedule``: one team's games for a season and season type. This
   is how the backfill enumerates games, because the scoreboard does not accept
   date ranges.
+- ``teams/{id}/roster``: a team's current roster (``fetch_rosters``).
 - ``summary?event={id}``: one game's header, team box score, player box score
-  and injury report.
+  and injury report; ``stints`` also reads its play-by-play.
+- ``scoreboard?dates=YYYYMMDD``: one day's games (``live``).
+- ``injuries`` and ``news``: the league-wide injury list and headlines
+  (``text_log``).
+
+Core API URLs (``sports.core.api.espn.com``), fetched with ``get_url``: each
+game's odds (``market``), and the power index, futures and per-game
+predictor (``live``).
 
 ESPN labels a season by the calendar year it ends in: ``season=2021`` is the
 2020-21 season. The rest of the package keeps that convention and calls it
@@ -152,47 +160,6 @@ def _is_final(summary: dict[str, Any]) -> bool:
     except (KeyError, IndexError):
         return False
     return bool(status.get("completed")) and status.get("name") == "STATUS_FINAL"
-
-
-def _american(odds: object) -> float | None:
-    try:
-        value = float(str(odds).replace("+", ""))
-    except (TypeError, ValueError):
-        return None
-    return value if value <= -100 or value >= 100 else None
-
-
-def implied_probability(american: float) -> float:
-    """Win probability an American moneyline implies, margin included."""
-    return 100 / (american + 100) if american > 0 else -american / (-american + 100)
-
-
-def parse_odds(event: dict[str, Any]) -> dict[str, Any] | None:
-    """The first sportsbook line on a scoreboard event, home-team perspective.
-
-    ``p_home`` is the moneyline probability with the bookmaker's margin
-    removed (the two implied probabilities rescaled to sum to one).
-    """
-    lines = event.get("competitions", [{}])[0].get("odds") or []
-    if not lines:
-        return None
-    line = lines[0]
-    ml = line.get("moneyline") or {}
-    home = _american(((ml.get("home") or {}).get("close") or {}).get("odds"))
-    away = _american(((ml.get("away") or {}).get("close") or {}).get("odds"))
-    p_home = None
-    if home is not None and away is not None:
-        ph, pa = implied_probability(home), implied_probability(away)
-        p_home = ph / (ph + pa)
-    return {
-        "game_id": str(event["id"]),
-        "provider": (line.get("provider") or {}).get("name"),
-        "spread": line.get("spread"),
-        "total": line.get("overUnder"),
-        "ml_home": home,
-        "ml_away": away,
-        "p_market": p_home,
-    }
 
 
 def fetch_rosters(

@@ -34,7 +34,7 @@ from urllib.parse import urlparse
 import pandas as pd
 import requests
 
-from .collect import Store
+from .collect import EASTERN, Store
 from .espn import ESPNClient
 from .text_log import log_text
 
@@ -43,7 +43,6 @@ log = logging.getLogger(__name__)
 USER_AGENT = "research-client/1.0"
 MIN_FREE_BYTES = 5 * 1024**3  # stop writing below 5 GB free on the disk
 WARN_FREE_BYTES = 10 * 1024**3  # warn below 10 GB, before the logger stops
-EASTERN = "America/New_York"
 
 LINEUPS = "https://stats.nba.com/js/data/leaders/00_daily_lineups_{day}.json"
 BLUESKY = "https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed"
@@ -315,11 +314,11 @@ class Logger:
         self.session.headers["User-Agent"] = USER_AGENT
         self.espn = ESPNClient(cache_dir=None, max_retries=3)
 
-    def get(self, url: str, **kwargs) -> requests.Response:
+    def _request(self, method: str, url: str, **kwargs) -> requests.Response:
         host = urlparse(url).netloc
         if host in self.state.get("refused", {}):
             raise Refused(host)
-        resp = self.session.get(url, timeout=30, **kwargs)
+        resp = getattr(self.session, method)(url, timeout=30, **kwargs)
         if resp.status_code in (401, 403, 451):
             self.state.setdefault("refused", {})[host] = self.stamp
             log.error(
@@ -328,15 +327,11 @@ class Logger:
             raise Refused(host)
         return resp
 
+    def get(self, url: str, **kwargs) -> requests.Response:
+        return self._request("get", url, **kwargs)
+
     def post(self, url: str, body: Any) -> requests.Response:
-        host = urlparse(url).netloc
-        if host in self.state.get("refused", {}):
-            raise Refused(host)
-        resp = self.session.post(url, json=body, timeout=30)
-        if resp.status_code in (401, 403, 451):
-            self.state.setdefault("refused", {})[host] = self.stamp
-            raise Refused(host)
-        return resp
+        return self._request("post", url, json=body)
 
     # Tasks ---------------------------------------------------------------
 

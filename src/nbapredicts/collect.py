@@ -1,6 +1,6 @@
 """Build and update the game, team box score and player box score tables.
 
-Tables live as parquet under ``data/``:
+Tables live as one CSV per season under ``data/<table>/`` (see ``Store``):
 
 - ``games``: one row per game (final or scheduled), from team schedules.
 - ``team_box``: two rows per final game, one per team.
@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -83,7 +83,7 @@ PLAYER_STAT_COLS = [
 ]
 
 
-def current_season(today: datetime | None = None) -> int:
+def current_season(today: date | None = None) -> int:
     """ESPN season label for ``today``: seasons tip off in October."""
     today = today or datetime.now(UTC)
     return today.year + 1 if today.month >= 8 else today.year

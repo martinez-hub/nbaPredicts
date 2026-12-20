@@ -24,7 +24,9 @@ from pathlib import Path
 import pandas as pd
 import requests
 
+from .collect import EASTERN, current_season
 from .injuries import REPORT_CUTOFF
+from .live import USER_AGENT
 
 log = logging.getLogger(__name__)
 
@@ -49,8 +51,6 @@ COLUMNS = (
 )
 MIN_COVERAGE = 0.9  # share of past game days that must have a report
 RECENT_DAYS = 4  # game days this recent come from the league's own files
-
-USER_AGENT = "research-client/1.0"
 
 
 def daily_reports(release: pd.DataFrame) -> pd.DataFrame:
@@ -123,7 +123,7 @@ def injury_history(
 
 def _game_days(games: pd.DataFrame, now: pd.Timestamp, first_day: str) -> list[str]:
     """Days (ET, ``YYYY-MM-DD``) from ``first_day`` to today with a final game."""
-    today = now.tz_convert("America/New_York").date()
+    today = now.tz_convert(EASTERN).date()
     return sorted(
         str(d)
         for d in games.loc[games["status"] == "final", "date"].unique()
@@ -208,7 +208,7 @@ def league_fetcher(teams: dict) -> Callable[[str], pd.DataFrame]:
         url, pdf = found
         raw = parse_report(pdf, names)
         published = report_time(url)
-        season = int(day[:4]) + (int(day[5:7]) >= 8)
+        season = current_season(date.fromisoformat(day))
         return raw.reindex(
             columns=["team", "player", "status", "reason", "game_date"]
         ).assign(day=day, published=published.strftime("%Y-%m-%d %H:%M"), season=season)
