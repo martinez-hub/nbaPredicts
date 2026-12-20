@@ -37,7 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@v10.2.0
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
           enable-cache: true
 
@@ -67,10 +67,11 @@ jobs:
 
       # The backtest takes several minutes: Monday mornings, on request, or
       # whenever its output is missing. It also runs when its output is more
-      # than 6.5 days old, whatever the trigger, because GitHub drops
-      # scheduled slots and dispatched runs carry no schedule. A failure on
-      # that path only warns and restores the committed file, so the day's
-      # data commit still goes ahead.
+      # than 6.9 days old, whatever the trigger, because GitHub drops
+      # scheduled slots and dispatched runs carry no schedule. 6.9 days from
+      # a Monday-morning run falls after Sunday's runs and before the next
+      # Monday's 12:41 backup slot. A failure on that path only warns and
+      # restores the committed file, so the day's data commit still goes ahead.
       - name: Backtest
         env:
           REQUESTED: ${{ inputs.backtest }}
@@ -84,7 +85,7 @@ jobs:
                   stamp = json.load(f)["generated_at"]
               made = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")
               age = datetime.now(timezone.utc) - made.replace(tzinfo=timezone.utc)
-              print("true" if age.total_seconds() > 6.5 * 86400 else "false")
+              print("true" if age.total_seconds() > 6.9 * 86400 else "false")
           except Exception:
               print("true")
           ' site/data/backtest.json)

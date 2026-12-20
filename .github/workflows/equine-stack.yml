@@ -37,7 +37,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@v10.2.0
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
           enable-cache: true
 
@@ -95,14 +95,14 @@ jobs:
           for f in pyproject.toml uv.lock equine_stack.json; do
             cp "$RUNNER_TEMP/equine-pin/$f" "$f"
           done
+          # The checker comes from this checkout; only the three files above
+          # come from the artifact.
+          git show HEAD:pyproject.toml > "$RUNNER_TEMP/head-pyproject.toml"
+          python3 scripts/check_equine_pin.py "$RUNNER_TEMP/head-pyproject.toml" pyproject.toml equine_stack.json
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add pyproject.toml uv.lock equine_stack.json
           sha=$(python3 -c "import json; print(json.load(open('equine_stack.json'))['commit'][:7])")
-          if ! [[ "$sha" =~ ^[0-9a-f]{7}$ ]]; then
-            echo "::error::equine_stack.json has no valid commit SHA"
-            exit 1
-          fi
           git commit -m "deps: follow the EQUINE PR stack to $sha"
           git pull --rebase origin main
           git push origin HEAD:main
