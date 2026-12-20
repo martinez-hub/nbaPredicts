@@ -31,10 +31,12 @@ with transformers>=5.19 (it does not import this package):
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import time
 from pathlib import Path
 
+import evalkit
 import numpy as np
 import pandas as pd
 
@@ -47,6 +49,7 @@ SEASONS = (2024, 2025, 2026)
 CALIBRATION_SEASON = 2023  # predicted only to recalibrate 2023-24
 BATCH = 32
 RNG = np.random.default_rng(0)
+paired = functools.partial(evalkit.paired, rng=RNG)
 
 # The features under names the model can read. "diff" is home minus away;
 # ratings are per 100 possessions, averaged with more weight on recent games.
@@ -199,25 +202,11 @@ def infer(
 # --------------------------------------------------------------------------
 
 
-def paired(y, a, b, n=2000):
-    """Mean Brier(a) - Brier(b) and its bootstrap 95% interval."""
-    d = (a - y) ** 2 - (b - y) ** 2
-    boots = d[RNG.integers(0, len(d), (n, len(d)))].mean(axis=1)
-    return [
-        round(float(d.mean()), 5),
-        *np.round(np.percentile(boots, [2.5, 97.5]), 5).tolist(),
-    ]
-
-
-def logit(p: np.ndarray) -> np.ndarray:
-    p = np.clip(p, 1e-4, 1 - 1e-4)
-    return np.log(p / (1 - p))
-
-
 def score() -> None:
     from sklearn.linear_model import LogisticRegression
 
     from nbapredicts.backtest import classification_metrics as cm
+    from nbapredicts.stack import market_logit as logit
 
     eq = pd.read_csv(TAB / "equine_preds.csv", dtype={"game_id": str})
     games = pd.read_csv(TAB / "games.csv", dtype={"game_id": str})

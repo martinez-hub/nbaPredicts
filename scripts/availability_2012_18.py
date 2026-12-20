@@ -75,8 +75,11 @@ def cbs_status(text: str, game_day: str) -> str | None:
             until = pd.Timestamp(f"{m.group(1)} {m.group(2)} {year}")
         except ValueError:
             return "Out"
+        # The page gives no year: take the one within half a year of the game.
         if until < pd.Timestamp(game_day) - pd.Timedelta(days=180):
             until = until.replace(year=year + 1)
+        elif until > pd.Timestamp(game_day) + pd.Timedelta(days=180):
+            until = until.replace(year=year - 1)
         return "Out" if pd.Timestamp(game_day) < until else None
     for key, status in (
         ("game time decision", "Questionable"),
@@ -113,9 +116,7 @@ def archived_reports(games: pd.DataFrame, teams: dict) -> pd.DataFrame:
             page = by_snap[snap]
             for _, r in page.iterrows():
                 if source == "espn_injuries":
-                    status = (
-                        str(r["status"]).title().replace("Day-To-Day", "Day-To-Day")
-                    )
+                    status = str(r["status"]).title()
                     status = {"Suspension": "Out"}.get(status, status)
                 else:
                     status = cbs_status(r["text"], day)

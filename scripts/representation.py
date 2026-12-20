@@ -51,12 +51,15 @@ import json
 import logging
 import time
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 
+import evalkit
 import numpy as np
 import pandas as pd
 import torch
 
+from nbapredicts.winner import MIRROR_PAIRS as SWAP
 from nbapredicts.winner import SNResMLP  # the deployed encoder
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -73,6 +76,7 @@ SEQ_COLS = [
 ]  # fmt: skip
 LABELS = ["away", "home"]
 RNG = np.random.default_rng(0)
+paired = partial(evalkit.paired, rng=RNG)
 
 log = logging.getLogger("repr")
 
@@ -109,7 +113,7 @@ def build() -> None:
     )
     teams = json.loads((ROOT / "data/teams.json").read_text())
     team_ids = {t["name"]: tid for tid, t in teams.items()}
-    reports = store.load("injury_reports")
+    reports = evalkit.injury_reports(store)
     pv = player_values(pb, games)
     ratings = monthly_ratings(pb, games, store.load("stints"))
     feats = build_features(games, team_state(games, tb, pv, []), [])
@@ -239,14 +243,6 @@ def outcomes() -> pd.DataFrame:
     return out[OUTCOME_COLS].reset_index()
 
 
-# Mirroring: a game seen from the away side. Every feature is one of these.
-SWAP = [
-    ("rest_home", "rest_away"),
-    ("b2b_home", "b2b_away"),
-    ("avail_delta_home", "avail_delta_away"),
-    ("impact_delta_home", "impact_delta_away"),
-]
-SYMMETRIC = ["neutral", "playoff", "pace_l_mean", "season_games_min"]
 ROSTER_FEATURES = [
     "avail_diff",
     "avail_delta_home",
@@ -952,16 +948,6 @@ def check() -> None:
 # --------------------------------------------------------------------------
 # report
 # --------------------------------------------------------------------------
-
-
-def paired(y, a, b, n=2000):
-    """Mean Brier(a) - Brier(b) and its bootstrap 95% interval."""
-    d = (a - y) ** 2 - (b - y) ** 2
-    boots = d[RNG.integers(0, len(d), (n, len(d)))].mean(axis=1)
-    return [
-        round(float(d.mean()), 5),
-        *np.round(np.percentile(boots, [2.5, 97.5]), 5).tolist(),
-    ]
 
 
 def auroc(neg: np.ndarray, pos: np.ndarray) -> float:

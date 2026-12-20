@@ -12,6 +12,7 @@ import argparse
 import json
 from pathlib import Path
 
+import evalkit
 import numpy as np
 import pandas as pd
 from sklearn.linear_model import LogisticRegression
@@ -65,7 +66,7 @@ def main() -> None:
         pre = pregame_availability(
             player_values(pb, games),
             games,
-            store.load("injury_reports"),
+            evalkit.injury_reports(store),
             {t["name"]: tid for tid, t in teams.items()},
         )
         feats = apply_pregame_availability(feats, pre)

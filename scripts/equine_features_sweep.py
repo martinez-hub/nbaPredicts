@@ -22,12 +22,13 @@ from nbapredicts.stack import Stage1
 from nbapredicts.winner import WinnerConfig, fit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import evalkit  # noqa: E402
 from impact_eval import IMPACT, add_impact  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 store = Store(ROOT / "data")
 games, tb, pb = store.load("games"), store.load("team_box"), store.load("player_box")
-reports = store.load("injury_reports")
+reports = evalkit.injury_reports(store)
 teams = json.loads((ROOT / "data" / "teams.json").read_text())
 team_ids = {t["name"]: tid for tid, t in teams.items()}
 pv = player_values(pb, games)

@@ -32,6 +32,7 @@ import torch
 sys.path.insert(0, os.getcwd())  # Kumo-Forecast/: the SDK's absolute imports
 
 from backbone import Masking  # noqa: E402
+from kumo_infer import zscore  # noqa: E402
 from sdk.forecasting import (  # noqa: E402
     CHECKPOINT_CROSS_CHANNEL,
     DEFAULT_BACKBONE_NAME,
@@ -44,14 +45,6 @@ BATCH = 32
 EPOCHS = 30
 PATIENCE = 4
 LR = 1e-4
-
-
-def own_scale(ctx: np.ndarray, mask: np.ndarray) -> np.ndarray:
-    m = mask.astype(bool)
-    n = m.sum(axis=1)
-    mean = np.where(m, ctx, 0).sum(axis=1) / n
-    sd = np.sqrt(np.where(m, (ctx - mean[:, None]) ** 2, 0).sum(axis=1) / n) + 1e-6
-    return np.where(m, (ctx - mean[:, None]) / sd[:, None], 0.0).astype(np.float32)
 
 
 def encode(model, x: np.ndarray, mask: np.ndarray, device):
@@ -98,7 +91,7 @@ def main() -> None:
     b0 = linear.bias[0].detach().float().cpu().clone()
 
     tr = np.load(work / "train_windows.npz")
-    x, mask, y = own_scale(tr["ctx"], tr["mask"]), tr["mask"], tr["target"]
+    x, mask, y = zscore(tr["ctx"], tr["mask"])[0], tr["mask"], tr["target"]
     feats, mean, std = encode(model, x, mask, device)
     # Window targets in the window's own z-units, then RevIN's.
     m = mask.astype(bool)
@@ -151,7 +144,7 @@ def main() -> None:
     preds = dict(np.load(work / "kumo_preds.npz"))
     for part in ("team", "player"):
         ctx, msk = ev[f"{part}_ctx"], ev[f"{part}_mask"]
-        f_ev, mu, sd = encode(model, own_scale(ctx, msk), msk, device)
+        f_ev, mu, sd = encode(model, zscore(ctx, msk)[0], msk, device)
         mm = msk.astype(bool)
         nn_ = mm.sum(axis=1)
         rm = np.where(mm, ctx, 0).sum(axis=1) / nn_
