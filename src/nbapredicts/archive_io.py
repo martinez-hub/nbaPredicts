@@ -69,8 +69,8 @@ def write_json_gz(path: Path, obj: object, **dumps: Any) -> None:
 
 
 def write_csv_gz(path: Path, fields: list[str], rows: Iterable[dict]) -> None:
-    """rows as a gzipped CSV with a header line (csv's "\r\n" line
-    ends), by write_gzip."""
+    """rows as a gzipped CSV with a header line and csv's CRLF line ends,
+    by write_gzip."""
     text = io.StringIO()
     w = csv.DictWriter(text, fieldnames=fields)
     w.writeheader()

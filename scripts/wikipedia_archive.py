@@ -30,7 +30,7 @@ from urllib.parse import quote, unquote, urlencode
 
 import pandas as pd
 import requests
-from history_archive import WIKIMEDIA_USER_AGENT  # scripts/ is on sys.path
+from history_archive import WIKIMEDIA_USER_AGENT  # scripts/ is sys.path[0] when run
 
 from nbapredicts import archive_io
 from nbapredicts.archive_io import AllBut, GaveUp, Refused, Streak, write_json_gz
