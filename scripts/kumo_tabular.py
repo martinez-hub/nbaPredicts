@@ -311,7 +311,7 @@ def infer(
                         "p_home": p,
                     }
                 ).to_csv(path, index=False)
-                # Memory piled up across runs until the Mac swapped.
+                # Free each run's model: memory otherwise piles up across runs.
                 del model
                 gc.collect()
                 if device.type == "mps":

@@ -156,8 +156,7 @@ def infer(
             for _, r in part.iterrows()
         ]
         # Answers so far, kept batch by batch: a season takes about 25 minutes
-        # and a crash (the Mac failed to page libtorch back in from the SSD)
-        # should not lose it.
+        # and a crash should not lose it.
         partial = out_path.with_suffix(".partial.npy")
         p = list(np.load(partial)) if partial.exists() else []
         started = time.time()

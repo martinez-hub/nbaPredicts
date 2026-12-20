@@ -978,7 +978,7 @@ MIX = ("mirror_sym", "snres", "lineup", "seq")  # an ensemble of diverse arms
 
 def logistic(feats: pd.DataFrame, seasons) -> pd.Series:
     """The L2 logistic on the 28 features (stack stage 1), season by season:
-    the linear yardstick EQUINE's features-only model has tied so far."""
+    the linear yardstick for EQUINE's features-only model."""
     from nbapredicts.stack import Stage1
 
     out = []
