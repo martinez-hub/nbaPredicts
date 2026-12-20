@@ -1,7 +1,7 @@
 {
  "repo": "mit-ll-responsible-ai/equine",
  "branch": "fix/kde-fits-that-cannot-be-scored",
- "commit": "f022ee44cc63384b2fa3555f7a40a9c8f3d9d70c",
+ "commit": "c9d4ff784b3f12c2734dd8c199df9f49e81984d0",
  "prs": [
   292,
   295,
@@ -73,7 +73,6 @@
   400,
   401,
   402,
-  406,
   407,
   408,
   409,
@@ -100,8 +99,8 @@
   394,
   395,
   404,
-  405,
-  422
+  422,
+  423
  ],
- "resolved_at": "2026-12-19T23:42:03Z"
+ "resolved_at": "2026-12-20T15:27:58Z"
 }
