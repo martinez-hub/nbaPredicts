@@ -35,9 +35,13 @@ from pathlib import Path
 import pandas as pd
 import requests
 
-from nbapredicts.archive_io import atomic_write_bytes, atomic_write_text, run_failed
+from nbapredicts.archive_io import (
+    USER_AGENT,
+    atomic_write_bytes,
+    atomic_write_text,
+    run_failed,
+)
 from nbapredicts.collect import Store
-from nbapredicts.live import USER_AGENT
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data_local" / "nba_lineups"

@@ -23,6 +23,7 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
+USER_AGENT = "research-client/1.0"  # the plain client name every request sends
 MAX_WAIT = 600.0  # seconds: the longest retry_after asks a caller to wait
 RETRY = (429, 500, 502, 503, 504)  # statuses that mean "wait and ask again"
 

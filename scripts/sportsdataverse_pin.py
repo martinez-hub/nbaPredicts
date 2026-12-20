@@ -29,8 +29,7 @@ from pathlib import Path
 
 import requests
 
-from nbapredicts.archive_io import Streak, atomic_write_text, run_failed
-from nbapredicts.live import USER_AGENT
+from nbapredicts.archive_io import USER_AGENT, Streak, atomic_write_text, run_failed
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data_local" / "sportsdataverse"

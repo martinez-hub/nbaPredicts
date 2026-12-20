@@ -36,8 +36,7 @@ from pathlib import Path
 
 import requests
 
-from nbapredicts.archive_io import atomic_write_bytes, atomic_write_text
-from nbapredicts.live import USER_AGENT
+from nbapredicts.archive_io import USER_AGENT, atomic_write_bytes, atomic_write_text
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data_local" / "open"

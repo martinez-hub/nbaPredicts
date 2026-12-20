@@ -325,3 +325,38 @@ def test_streak_stops_at_the_limit_and_ok_starts_again(aio):
     streak.ok()
     assert [streak.failed(), streak.failed(), streak.failed()] == [False, False, True]
     assert streak.count == 3
+
+
+ARCHIVERS = [
+    "history_archive",
+    "injury_pdf_archive",
+    "kaggle_archive",
+    "nba_lineups_archive",
+    "open_data_archive",
+    "polymarket_archive",
+    "sportsdataverse_pin",
+    "wikipedia_archive",
+]
+
+
+def test_archive_scripts_do_not_load_the_live_logger():
+    # nbapredicts.live brings pandas and the logger's modules; the archive
+    # scripts take only the client name, from archive_io.
+    code = (
+        "import importlib.util, sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "for name in sys.argv[2:]:\n"
+        "    spec = importlib.util.spec_from_file_location(\n"
+        "        name, f'{sys.argv[1]}/{name}.py')\n"
+        "    spec.loader.exec_module(importlib.util.module_from_spec(spec))\n"
+        "    if 'nbapredicts.live' in sys.modules:\n"
+        "        print(name)\n"
+        "        break\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code, str(SCRIPTS), *ARCHIVERS],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert done.stdout.strip() == ""

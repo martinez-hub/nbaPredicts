@@ -34,8 +34,7 @@ from pathlib import Path
 
 import requests
 
-from nbapredicts.archive_io import GaveUp, Refused, atomic_write_text, fetch
-from nbapredicts.live import USER_AGENT
+from nbapredicts.archive_io import USER_AGENT, GaveUp, Refused, atomic_write_text, fetch
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data_local" / "history"

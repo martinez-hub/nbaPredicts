@@ -45,6 +45,7 @@ import pandas as pd
 import requests
 
 from nbapredicts.archive_io import (
+    USER_AGENT,
     Refused,
     Streak,
     atomic_write_text,
@@ -54,7 +55,6 @@ from nbapredicts.archive_io import (
 )
 from nbapredicts.archive_io import write_json_gz as write_json
 from nbapredicts.collect import Store
-from nbapredicts.live import USER_AGENT
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data_local" / "polymarket"

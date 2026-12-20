@@ -34,6 +34,7 @@ import pandas as pd
 import requests
 
 from nbapredicts.archive_io import (
+    USER_AGENT,
     GaveUp,
     Streak,
     atomic_write_bytes,
@@ -41,7 +42,6 @@ from nbapredicts.archive_io import (
     fetch,
     run_failed,
 )
-from nbapredicts.live import USER_AGENT
 
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE = ROOT / "data_local" / "sportsdataverse" / "nba_stats_injury_report"
