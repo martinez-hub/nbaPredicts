@@ -12,7 +12,7 @@ from email.utils import format_datetime
 import pytest
 import requests
 
-from .archive_stubs import SCRIPTS, StubSession, answer, exit_code, load
+from .archive_stubs import StubSession, answer, exit_code, load
 
 URL = "https://example.invalid/x"
 DOWN = requests.ConnectionError("connection dropped")
@@ -235,8 +235,7 @@ def test_bluesky_bad_json_raises_at_once(bh, waits):
 
 
 @pytest.fixture()
-def wk(monkeypatch):
-    monkeypatch.syspath_prepend(str(SCRIPTS))  # as when run from scripts/
+def wk():
     return load("wikipedia_archive")
 
 
@@ -295,10 +294,10 @@ def test_wikipedia_unusable_retry_after_waits_the_default(wk, waits, value):
     assert waits == [0.5, 10.0, 0.5]
 
 
-def test_wikipedia_waits_are_capped(wk, waits):
-    s = Session(ra("86400"), ok())
+def test_wikipedia_waits_out_a_long_retry_after(wk, waits):
+    s = Session(ra("3600"), ok())
     wk.fetch(s, URL)
-    assert waits == [0.5, 600.0, 0.5]
+    assert waits == [0.5, 3601.0, 0.5]
 
 
 def test_wikipedia_reads_an_http_date_retry_after(wk, waits):

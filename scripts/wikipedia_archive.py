@@ -30,10 +30,16 @@ from urllib.parse import quote, unquote, urlencode
 
 import pandas as pd
 import requests
-from history_archive import WIKIMEDIA_USER_AGENT  # scripts/ is sys.path[0] when run
 
 from nbapredicts import archive_io
-from nbapredicts.archive_io import AllBut, GaveUp, Refused, Streak, write_json_gz
+from nbapredicts.archive_io import (
+    WIKIMEDIA_USER_AGENT,
+    AllBut,
+    GaveUp,
+    Refused,
+    Streak,
+    write_json_gz,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data_local" / "history" / "wikipedia"
@@ -56,8 +62,8 @@ log = logging.getLogger("wikipedia_archive")
 def fetch(s: requests.Session, url: str) -> dict | None:
     """The JSON at url, or None when the API has nothing for it (404).
     Raises GaveUp when every try is throttled or fails: any other answer
-    waits its Retry-After plus a second (else 10 s x try), no answer
-    30 s x try."""
+    waits its Retry-After plus a second, uncapped (else 10 s x try), no
+    answer 30 s x try."""
     try:
         resp = archive_io.fetch(
             s,
@@ -66,6 +72,7 @@ def fetch(s: requests.Session, url: str) -> dict | None:
             pause=PAUSE,
             error_wait=30,
             pad=1,
+            max_wait=None,
             retry=AllBut(200, 404),
         )
     except Refused as err:

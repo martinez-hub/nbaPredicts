@@ -34,16 +34,17 @@ from pathlib import Path
 
 import requests
 
-from nbapredicts.archive_io import USER_AGENT, GaveUp, Refused, atomic_write_text, fetch
+from nbapredicts.archive_io import (
+    USER_AGENT,
+    WIKIMEDIA_USER_AGENT,
+    GaveUp,
+    Refused,
+    atomic_write_text,
+    fetch,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data_local" / "history"
-# Wikimedia asks clients to name a contact in the User-Agent (and limits the
-# ones that don't more tightly); the project's page is the contact.
-WIKIMEDIA_USER_AGENT = (
-    "nbaPredicts-research/1.0 (https://github.com/martinez-hub/nbaPredicts) "
-    f"python-requests/{requests.__version__}"
-)
 
 log = logging.getLogger("history_archive")
 

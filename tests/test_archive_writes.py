@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from .archive_stubs import SCRIPTS, StubSession, answer, exit_code, load
+from .archive_stubs import StubSession, answer, exit_code, load
 
 
 @pytest.fixture(autouse=True)
@@ -78,7 +78,6 @@ def test_polymarket_trades_file_bytes(pa, tmp_path, monkeypatch):
 
 
 def test_wikipedia_record_bytes(tmp_path, monkeypatch):
-    monkeypatch.syspath_prepend(str(SCRIPTS))
     wk = load("wikipedia_archive")
     dest = tmp_path / "Q1.json.gz"
     record = {"wikidata": "Q1", "views": [{"day": "20260101", "views": 3}]}

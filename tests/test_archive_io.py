@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import gzip
 import importlib.util
+import json
 import subprocess
 import sys
 import time
@@ -344,7 +345,6 @@ def test_archive_scripts_do_not_load_the_live_logger():
     # scripts take only the client name, from archive_io.
     code = (
         "import importlib.util, sys\n"
-        "sys.path.insert(0, sys.argv[1])\n"
         "for name in sys.argv[2:]:\n"
         "    spec = importlib.util.spec_from_file_location(\n"
         "        name, f'{sys.argv[1]}/{name}.py')\n"
@@ -360,3 +360,72 @@ def test_archive_scripts_do_not_load_the_live_logger():
         check=True,
     )
     assert done.stdout.strip() == ""
+
+
+def test_retry_after_without_a_cap(aio):
+    assert (
+        aio.retry_after(answer(429, {"Retry-After": "86400"}), 30, max_wait=None)
+        == 86400
+    )
+    assert aio.retry_after(answer(429), 30, max_wait=None) == 30.0
+
+
+def test_fetch_passes_max_wait_on(waits):
+    s = Queue(answer(429, {"Retry-After": "3600"}), answer(200))
+    archive_io.fetch(s, "u", tries=2, max_wait=None)
+    assert waits == [3600.0]
+
+
+def test_atomic_write_replaces_a_leftover_temp(aio, tmp_path):
+    # A run killed mid-write leaves its temp file; the next write reuses it.
+    path = tmp_path / "state.json"
+    (tmp_path / ".state.json.tmp").write_text("left by a killed run")
+    aio.atomic_write_text(path, "new")
+    assert path.read_text() == "new"
+    assert [p.name for p in tmp_path.iterdir()] == ["state.json"]
+
+
+def test_fetch_parse_json_decode_errors_are_retried(waits):
+    s = Queue(answer(200, body=b"{"), answer(200, body=b"{}"))
+    assert (
+        archive_io.fetch(s, "u", tries=2, parse=lambda r: json.loads(r.content)) == {}
+    )
+    assert len(s.calls) == 2
+
+
+def test_fetch_parse_other_value_errors_raise(waits):
+    def parse(resp):
+        raise ValueError("not a cut-off answer")
+
+    s = Queue(answer(200), answer(200))
+    with pytest.raises(ValueError, match="not a cut-off"):
+        archive_io.fetch(s, "u", tries=2, parse=parse)
+    assert len(s.calls) == 1
+
+
+def test_wikimedia_user_agent_is_shared():
+    expected = (
+        "nbaPredicts-research/1.0 (https://github.com/martinez-hub/nbaPredicts) "
+        f"python-requests/{requests.__version__}"
+    )
+    assert archive_io.WIKIMEDIA_USER_AGENT == expected
+    assert load("history_archive").WIKIMEDIA_USER_AGENT == expected
+    assert load("wikipedia_archive").WIKIMEDIA_USER_AGENT == expected
+
+
+def test_wikipedia_archive_loads_without_history_archive(tmp_path):
+    # Run from another folder, with scripts/ off sys.path.
+    code = (
+        "import importlib.util, sys\n"
+        "spec = importlib.util.spec_from_file_location('w', sys.argv[1])\n"
+        "spec.loader.exec_module(importlib.util.module_from_spec(spec))\n"
+        "print('history_archive' in sys.modules)\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code, str(SCRIPTS / "wikipedia_archive.py")],
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=tmp_path,
+    )
+    assert done.stdout.strip() == "False"
