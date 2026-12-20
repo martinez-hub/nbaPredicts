@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -38,23 +40,52 @@ def notes(monkeypatch):
     return sent
 
 
+class Steps(tuple):
+    """(results, ran), with the keyword arguments of each run as .calls."""
+
+    def __new__(cls, results, ran, calls):
+        made = super().__new__(cls, (results, ran))
+        made.calls = calls
+        return made
+
+
 @pytest.fixture()
 def steps(monkeypatch):
     """Stands in for subprocess.run: each step's script name maps to
-    (exit code, stdout, stderr) or to an exception to raise."""
-    results, ran = {}, []
+    (exit code, stdout, stderr), to an exception to raise, or to (output so
+    far, exception). Output goes where the driver points it: into the file
+    passed as stdout, or back to the caller when it is captured."""
+    results, ran, calls = {}, [], []
 
     def run(cmd, **kwargs):
         script = cmd[1]
         ran.append(script)
+        calls.append(kwargs)
         out = results[script]
+        sink = kwargs.get("stdout")
+        streamed = hasattr(sink, "write")
+
+        def emit(text):
+            if streamed:
+                sink.write(text.encode())
+                sink.flush()
+
+        if isinstance(out, subprocess.TimeoutExpired):
+            emit(out.output.decode() + out.stderr.decode())
+            raise out
         if isinstance(out, BaseException):
             raise out
+        if len(out) == 2:
+            emit(out[0])
+            raise out[1]
         code, stdout, stderr = out
+        if streamed:
+            emit(stdout + stderr)
+            return subprocess.CompletedProcess(cmd, code)
         return subprocess.CompletedProcess(cmd, code, stdout, stderr)
 
     monkeypatch.setattr(subprocess, "run", run)
-    return results, ran
+    return Steps(results, ran, calls)
 
 
 def step_log(tmp_path: Path, name: str) -> str:
@@ -180,3 +211,103 @@ def test_a_failed_weekly_step_alerts_and_keeps_its_old_stamp(ra, notes, steps):
         ra.main()
     assert json.loads(ra.STAMPS.read_text()) == {"wikipedia": 5}
     assert len(notes) == 1 and "wikipedia" in notes[0]
+
+
+def test_output_streams_into_the_step_log_and_survives_a_killed_driver(
+    ra, notes, steps, tmp_path
+):
+    results, _ = steps
+    ra.STEPS = [("long", ["long.py"], 60)]
+    results["long.py"] = ("half done\n", KeyboardInterrupt())
+    with pytest.raises(KeyboardInterrupt):
+        ra.main()
+    assert "half done" in step_log(tmp_path, "long")
+    (kwargs,) = steps.calls
+    assert kwargs["stderr"] is subprocess.STDOUT
+    assert "capture_output" not in kwargs
+    assert kwargs["env"]["PYTHONUNBUFFERED"] == "1"
+
+
+def test_the_summary_line_ends_with_the_steps_last_line(ra, notes, steps, capsys):
+    results, _ = steps
+    ra.STEPS = [("one", ["one.py"], 60)]
+    results["one.py"] = (0, "first\n", "saved 3 files\n")
+    ra.main()
+    (line,) = [x for x in capsys.readouterr().out.splitlines() if " one: " in x]
+    assert line.endswith("['saved 3 files']")
+
+
+def test_a_busy_polymarket_skip_is_a_failure(ra, notes, steps, monkeypatch):
+    results, ran = steps
+    ra.STEPS = [("polymarket prices", ["prices.py"], 60)]
+    monkeypatch.setattr(ra, "polymarket_busy", lambda: True)
+    with pytest.raises(SystemExit) as stop:
+        ra.main()
+    assert stop.value.code == 1
+    assert ran == []
+    assert len(notes) == 1
+    assert "polymarket prices" in notes[0] and "skipped" in notes[0]
+
+
+def test_an_unmounted_ssd_is_reported(ra, notes, steps, monkeypatch):
+    results, ran = steps
+    ra.STEPS = [("one", ["one.py"], 60)]
+    monkeypatch.setattr(ra.os.path, "ismount", lambda path: False)
+    ra.main()
+    assert ran == []
+    assert len(notes) == 1 and "not mounted" in notes[0]
+
+
+def test_no_permission_for_the_ssd_is_reported(ra, notes, steps, monkeypatch):
+    def refused(path):
+        raise PermissionError("Operation not permitted")
+
+    monkeypatch.setattr(ra.os, "listdir", refused)
+    with pytest.raises(SystemExit) as stop:
+        ra.main()
+    assert stop.value.code == 1
+    assert len(notes) == 1 and "permission" in notes[0]
+
+
+@pytest.mark.parametrize("text", ["[]", "null", '{"wikidata": "y"}'])
+def test_stamps_that_are_not_a_table_of_times_read_as_empty(ra, notes, steps, text):
+    results, ran = steps
+    ra.STAMPS.write_text(text)
+    ra.WEEKLY = [("wikidata", ["wk.py"], 60)]
+    results["wk.py"] = (0, "done\n", "")
+    ra.main()
+    assert ran == ["wk.py"]
+    stamps = json.loads(ra.STAMPS.read_text())
+    assert set(stamps) == {"wikidata"} and isinstance(stamps["wikidata"], float)
+
+
+def test_step_logs_older_than_30_days_are_deleted(ra, notes, steps, tmp_path):
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    old, new = logs / "2026-10-01_kaggle.log", logs / "2026-12-19_kaggle.log"
+    old.write_text("old")
+    new.write_text("new")
+    month_ago = time.time() - 31 * 86400
+    os.utime(old, (month_ago, month_ago))
+    ra.main()
+    assert not old.exists() and new.exists()
+
+
+def test_a_prune_error_does_not_stop_the_run(ra, notes, steps, tmp_path, monkeypatch):
+    results, ran = steps
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    old = logs / "2026-10-01_kaggle.log"
+    old.write_text("old")
+    month_ago = time.time() - 31 * 86400
+    os.utime(old, (month_ago, month_ago))
+
+    def locked(self, missing_ok=False):
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(Path, "unlink", locked)
+    ra.STEPS = [("one", ["one.py"], 60)]
+    results["one.py"] = (0, "a\n", "")
+    ra.main()
+    assert ran == ["one.py"]
+    assert notes == []

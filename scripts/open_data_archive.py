@@ -28,10 +28,14 @@ from __future__ import annotations
 
 import logging
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 import requests
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from archive_io import atomic_write_text  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data_local" / "open"
@@ -47,6 +51,16 @@ REPOS = ("shufinskiy/nba_data", "nsandholtz/nba_replay", "dcervone/EPVDemo")
 log = logging.getLogger("open_data_archive")
 
 
+def read_stamp(path: Path) -> str | None:
+    """The saved revision, or None when there is none or it cannot be read
+    (a cut-off write), so the dataset is downloaded again."""
+    try:
+        return path.read_text().strip() if path.exists() else None
+    except (OSError, ValueError) as err:
+        log.warning("%s: unreadable (%s); downloading again", path, err)
+        return None
+
+
 def hf_dataset(s: requests.Session, name: str, licence: str) -> None:
     info = s.get(f"https://huggingface.co/api/datasets/{name}", timeout=60).json()
     card = (info.get("cardData") or {}).get("license")
@@ -57,7 +71,7 @@ def hf_dataset(s: requests.Session, name: str, licence: str) -> None:
     folder = OUT / "huggingface" / name.replace("/", "__")
     revision = info["sha"]
     stamp = folder / ".revision"
-    if stamp.exists() and stamp.read_text().strip() == revision:
+    if read_stamp(stamp) == revision:
         log.info("%s: unchanged", name)
         return
     for f in files:
@@ -74,7 +88,8 @@ def hf_dataset(s: requests.Session, name: str, licence: str) -> None:
         tmp.write_bytes(resp.content)
         tmp.rename(dest)
         time.sleep(0.2)
-    stamp.write_text(revision)
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(stamp, revision)
     log.info("%s: %d files at revision %s", name, len(files), revision[:8])
 
 

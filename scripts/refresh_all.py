@@ -8,10 +8,14 @@ scripts/launchd/com.martinez-hub.nbapredicts-refresh.plist.
 
 Each step is independent: a failure is logged and the rest still run. A
 step fails when it exits non-zero, cannot start, or runs past its time
-limit; warnings it prints do not count. Each step's full output is appended
-to ~/.local/share/nbapredicts/refresh/<date>_<step>.log, and the main log
-gets one line per step. When any step failed, the run posts one
-notification naming those steps and exits 1.
+limit; warnings it prints do not count. A Polymarket step skipped because
+another Polymarket archive is running counts as failed too. Each step's
+output (stdout and stderr together) is written straight into
+~/.local/share/nbapredicts/refresh/<date>_<step>.log as it runs, so a run
+that is stopped still leaves it; the main log gets one line per step, ending
+with the step's last line. Step logs older than 30 days are deleted. When
+any step failed, the run posts one notification naming those steps and
+exits 1.
 
     live-sweep       finished live-log days, internal disk -> SSD
     sportsdataverse  release files that changed
@@ -32,8 +36,8 @@ the next morning):
 It first checks the internal disk (where the live logger writes) and posts
 a notification when space is low. It never touches the project's git, runs
 one at a time (a lock on the internal disk), skips Polymarket while another
-Polymarket archive is running, and exits quietly when the SSD is not
-mounted.
+Polymarket archive is running, and posts a notification and stops when the
+SSD is not mounted or cannot be read.
 """
 
 from __future__ import annotations
@@ -55,6 +59,8 @@ LOCK = Path.home() / ".local/share/nbapredicts/refresh.lock"
 STAMPS = Path.home() / ".local/share/nbapredicts/refresh_weekly.json"
 STEP_LOGS = Path.home() / ".local/share/nbapredicts/refresh"
 HOURS = 3600
+KEEP_LOGS = 30 * 24 * HOURS  # step logs older than this are deleted
+TAIL_BYTES = 1 << 16  # how much of a step log is read back for its last line
 WEEKLY_AFTER = 6.5 * 24 * HOURS
 
 STEPS = [
@@ -124,28 +130,50 @@ def post_notification(text: str) -> None:
         log(f"alert failed: {err}")
 
 
-def _text(out: str | bytes | None) -> str:
-    # TimeoutExpired carries bytes even in text mode.
-    if isinstance(out, bytes):
-        return out.decode(errors="replace")
-    return out or ""
+def prune_logs() -> None:
+    """Delete step logs older than KEEP_LOGS: they sit on the internal disk,
+    where the live logger stops when space runs low."""
+    cutoff = time.time() - KEEP_LOGS
+    try:
+        old = [p for p in STEP_LOGS.glob("*.log") if p.stat().st_mtime < cutoff]
+    except Exception as err:
+        log(f"step logs not pruned: {err}")
+        return
+    for path in old:
+        try:
+            path.unlink()
+        except Exception as err:
+            log(f"step log not deleted: {err}")
 
 
-def save_output(name: str, status: str, stdout: str, stderr: str) -> None:
-    """Append a step's full output to its log for the day. A log that can't be
-    written is reported in the main log and the run goes on."""
+def open_step_log(name: str):
+    """The step's log for the day, opened to append and read back; None when
+    it cannot be opened."""
     try:
         STEP_LOGS.mkdir(parents=True, exist_ok=True)
         path = STEP_LOGS / f"{time.strftime('%Y-%m-%d')}_{name.replace(' ', '_')}.log"
-        with open(path, "a", encoding="utf-8", errors="replace") as f:
-            f.write(f"=== {time.strftime('%Y-%m-%d %H:%M:%S')} {name}: {status}\n")
-            f.write(f"--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}\n")
+        return open(path, "a+b")
     except Exception as err:
         log(f"{name}: step log not written: {err}")
+        return None
 
 
-def run_step(name: str, args: list[str], timeout: int) -> bool:
-    start = time.time()
+def last_line(f, start: int) -> list[str]:
+    """The last non-empty line written to f after offset start, as a list
+    (empty when there is none or it cannot be read)."""
+    try:
+        f.flush()
+        end = f.seek(0, os.SEEK_END)
+        f.seek(max(start, end - TAIL_BYTES))
+        text = f.read().decode(errors="replace")
+    except Exception:
+        return []
+    return text.strip().splitlines()[-1:]
+
+
+def run_captured(name: str, args: list[str], timeout: int) -> tuple[str, list]:
+    """Run a step with its output held in memory, when its log cannot be
+    written: (status, its last line)."""
     try:
         done = subprocess.run(
             [sys.executable, *args],
@@ -156,40 +184,89 @@ def run_step(name: str, args: list[str], timeout: int) -> bool:
             errors="replace",
         )
     except subprocess.TimeoutExpired as err:
-        stdout, stderr = _text(err.stdout), _text(err.stderr)
-        save_output(name, f"stopped after {timeout}s", stdout, stderr)
-        tail = (stderr or stdout).strip().splitlines()[-1:]
-        log(f"{name}: stopped after {timeout}s {tail}")
-        return False
+        out = err.stderr or err.stdout or b""  # bytes, even in text mode
+        if isinstance(out, bytes):
+            out = out.decode(errors="replace")
+        return f"stopped after {timeout}s", out.strip().splitlines()[-1:]
+    status = "ok" if done.returncode == 0 else f"exit {done.returncode}"
+    return status, (done.stderr or done.stdout).strip().splitlines()[-1:]
+
+
+def run_logged(name: str, args: list[str], timeout: int, f) -> tuple[str, list]:
+    """Run a step with stdout and stderr written straight into its log f:
+    (status, its last line). The step's Python runs unbuffered, so the log
+    keeps the order lines were written in and loses nothing if the step is
+    killed."""
+    f.write(f"=== {time.strftime('%Y-%m-%d %H:%M:%S')} {name}\n".encode())
+    f.flush()
+    start = f.tell()
+    try:
+        done = subprocess.run(
+            [sys.executable, *args],
+            cwd=ROOT,
+            timeout=timeout,
+            stdout=f,
+            stderr=subprocess.STDOUT,
+            env={**os.environ, "PYTHONUNBUFFERED": "1"},
+        )
+        status = "ok" if done.returncode == 0 else f"exit {done.returncode}"
+    except subprocess.TimeoutExpired:
+        status = f"stopped after {timeout}s"
+    tail = last_line(f, start)
+    f.write(f"=== {status}\n".encode())
+    return status, tail
+
+
+def run_step(name: str, args: list[str], timeout: int) -> bool:
+    start = time.time()
+    f = open_step_log(name)
+    try:
+        if f is None:
+            status, tail = run_captured(name, args, timeout)
+        else:
+            with f:
+                status, tail = run_logged(name, args, timeout, f)
     except Exception as err:
         log(f"{name}: could not start: {err!r}")
         return False
-    status = "ok" if done.returncode == 0 else f"exit {done.returncode}"
-    save_output(name, status, done.stdout or "", done.stderr or "")
-    tail = (done.stderr or done.stdout).strip().splitlines()[-1:]
-    log(f"{name}: {status} in {time.time() - start:.0f}s {tail}")
-    return done.returncode == 0
+    if status.startswith("stopped"):
+        log(f"{name}: {status} {tail}")
+    else:
+        log(f"{name}: {status} in {time.time() - start:.0f}s {tail}")
+    return status == "ok"
 
 
 def read_stamps() -> dict:
-    """The weekly steps' last success times; a missing or unreadable file
-    means every weekly step is due."""
+    """The weekly steps' last success times. A missing or unreadable file, or
+    one that is not a table of times, means every weekly step is due."""
     try:
-        return json.loads(STAMPS.read_text()) if STAMPS.exists() else {}
+        stamps = json.loads(STAMPS.read_text()) if STAMPS.exists() else {}
     except (OSError, ValueError) as err:
         log(f"weekly stamps unreadable ({err}); running every weekly step")
         return {}
+    if not isinstance(stamps, dict) or not all(
+        isinstance(v, int | float) and not isinstance(v, bool) for v in stamps.values()
+    ):
+        log(f"weekly stamps are not times ({str(stamps)[:80]}); running every one")
+        return {}
+    return stamps
 
 
 def main() -> None:
     check_disk()
+    prune_logs()
     if not os.path.ismount("/Volumes/ExtremeSSD"):
         log("SSD not mounted; nothing to do")
+        post_notification("Archive refresh: the SSD is not mounted; nothing ran")
         return
     try:
         os.listdir(ROOT)
     except PermissionError:
         log("no permission for the SSD: allow nbaPredicts Refresh in System Settings")
+        post_notification(
+            "Archive refresh: no permission for the SSD; allow nbaPredicts "
+            "Refresh in System Settings"
+        )
         sys.exit(1)
     LOCK.parent.mkdir(parents=True, exist_ok=True)
     failed = []
@@ -202,6 +279,7 @@ def main() -> None:
         for name, args, timeout in STEPS:
             if name.startswith("polymarket") and polymarket_busy():
                 log(f"{name}: skipped (another Polymarket archive is running)")
+                failed.append(f"{name} (skipped: another Polymarket archive ran)")
                 continue
             if not run_step(name, args, timeout):
                 failed.append(name)
