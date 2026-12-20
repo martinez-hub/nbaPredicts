@@ -366,3 +366,23 @@ def test_the_summary_keeps_300_characters_of_the_last_line(ra, notes, steps, cap
     ra.main()
     (line,) = [x for x in capsys.readouterr().out.splitlines() if " one: " in x]
     assert "x" * 300 in line and "x" * 301 not in line
+
+
+def test_polymarket_busy_matches_only_the_archive_script(ra, monkeypatch):
+    import re
+
+    seen = {}
+
+    def fake_run(args, **kw):
+        seen["pattern"] = args[2]
+        return subprocess.CompletedProcess(args, 1, stdout="", stderr="")
+
+    monkeypatch.setattr(ra.subprocess, "run", fake_run)
+    assert ra.polymarket_busy() is False
+    pattern = re.compile(seen["pattern"])
+    assert pattern.search("/x/python scripts/polymarket_archive.py prices")
+    assert pattern.search(
+        "python /Volumes/ExtremeSSD/nbaPredicts/scripts/polymarket_archive.py"
+    )
+    assert not pattern.search("python -m pytest tests/test_polymarket_archive.py")
+    assert not pattern.search("grep -n polymarket_archive.py refresh.log")
