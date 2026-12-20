@@ -61,6 +61,7 @@ STEP_LOGS = Path.home() / ".local/share/nbapredicts/refresh"
 HOURS = 3600
 KEEP_LOGS = 30 * 24 * HOURS  # step logs older than this are deleted
 TAIL_BYTES = 1 << 16  # how much of a step log is read back for its last line
+TAIL_CHARS = 300  # how much of that line goes into the main log
 WEEKLY_AFTER = 6.5 * 24 * HOURS
 
 STEPS = [
@@ -158,6 +159,25 @@ def open_step_log(name: str):
         return None
 
 
+def mark(f, text: str) -> bool:
+    """Write a marker line into a step log; False when the disk refuses it
+    (a full disk must not fail a step that ran)."""
+    try:
+        f.write(text.encode())
+        f.flush()
+    except OSError as err:
+        log(f"step log line not written: {err}")
+        return False
+    return True
+
+
+def close_log(f) -> None:
+    try:
+        f.close()
+    except OSError as err:
+        log(f"step log not closed cleanly: {err}")
+
+
 def last_line(f, start: int) -> list[str]:
     """The last non-empty line written to f after offset start, as a list
     (empty when there is none or it cannot be read)."""
@@ -193,12 +213,10 @@ def run_captured(name: str, args: list[str], timeout: int) -> tuple[str, list]:
 
 
 def run_logged(name: str, args: list[str], timeout: int, f) -> tuple[str, list]:
-    """Run a step with stdout and stderr written straight into its log f:
-    (status, its last line). The step's Python runs unbuffered, so the log
-    keeps the order lines were written in and loses nothing if the step is
-    killed."""
-    f.write(f"=== {time.strftime('%Y-%m-%d %H:%M:%S')} {name}\n".encode())
-    f.flush()
+    """Run a step with stdout and stderr written straight into its log f,
+    after its header: (status, its last line). The step's Python runs
+    unbuffered, so the log keeps the order lines were written in and loses
+    nothing if the step is killed."""
     start = f.tell()
     try:
         done = subprocess.run(
@@ -213,22 +231,29 @@ def run_logged(name: str, args: list[str], timeout: int, f) -> tuple[str, list]:
     except subprocess.TimeoutExpired:
         status = f"stopped after {timeout}s"
     tail = last_line(f, start)
-    f.write(f"=== {status}\n".encode())
+    mark(f, f"=== {status}\n")
     return status, tail
 
 
 def run_step(name: str, args: list[str], timeout: int) -> bool:
     start = time.time()
     f = open_step_log(name)
+    header = f"=== {time.strftime('%Y-%m-%d %H:%M:%S')} {name}\n"
+    if f is not None and not mark(f, header):
+        close_log(f)
+        f = None  # no room for the log: hold the output in memory instead
     try:
         if f is None:
             status, tail = run_captured(name, args, timeout)
         else:
-            with f:
+            try:
                 status, tail = run_logged(name, args, timeout, f)
+            finally:
+                close_log(f)
     except Exception as err:
         log(f"{name}: could not start: {err!r}")
         return False
+    tail = [line[:TAIL_CHARS] for line in tail]
     if status.startswith("stopped"):
         log(f"{name}: {status} {tail}")
     else:

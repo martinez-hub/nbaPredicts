@@ -311,3 +311,58 @@ def test_a_prune_error_does_not_stop_the_run(ra, notes, steps, tmp_path, monkeyp
     ra.main()
     assert ran == ["one.py"]
     assert notes == []
+
+
+class FullDisk:
+    """A step log on a disk that fills up: writes from the fail_at-th on (1 is
+    the header) raise, and so do flush and close after that."""
+
+    def __init__(self, path: Path, fail_at: int):
+        self.f, self.fail_at = open(path, "a+b"), fail_at
+        self.writes, self.full = 0, False
+
+    def write(self, data):
+        self.writes += 1
+        if self.writes >= self.fail_at:
+            self.full = True
+            raise OSError(28, "No space left on device")
+        return self.f.write(data)
+
+    def flush(self):
+        if self.full:
+            raise OSError(28, "No space left on device")
+        self.f.flush()
+
+    def close(self):
+        self.f.close()
+        if self.full:
+            raise OSError(28, "No space left on device")
+
+    def __getattr__(self, name):
+        return getattr(self.f, name)
+
+
+@pytest.mark.parametrize("fail_at", [1, 3], ids=["header", "footer"])
+def test_a_full_disk_does_not_fail_a_good_step(
+    ra, notes, steps, tmp_path, monkeypatch, fail_at
+):
+    results, ran = steps
+    monkeypatch.setattr(
+        ra, "open_step_log", lambda name: FullDisk(tmp_path / "step.log", fail_at)
+    )
+    ra.STEPS = [("one", ["one.py"], 60)]
+    results["one.py"] = (0, "fine\n", "")
+    ra.main()
+    assert ran == ["one.py"]
+    assert notes == []
+    # With no room for the header, the step's output is held in memory instead.
+    assert ("capture_output" in steps.calls[0]) is (fail_at == 1)
+
+
+def test_the_summary_keeps_300_characters_of_the_last_line(ra, notes, steps, capsys):
+    results, _ = steps
+    ra.STEPS = [("one", ["one.py"], 60)]
+    results["one.py"] = (0, "x" * 1000 + "\n", "")
+    ra.main()
+    (line,) = [x for x in capsys.readouterr().out.splitlines() if " one: " in x]
+    assert "x" * 300 in line and "x" * 301 not in line
