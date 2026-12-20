@@ -33,8 +33,15 @@ from pathlib import Path
 import pandas as pd
 import requests
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from archive_io import atomic_write_bytes, atomic_write_text, run_failed  # noqa: E402
+from nbapredicts.archive_io import (
+    GaveUp,
+    Streak,
+    atomic_write_bytes,
+    atomic_write_text,
+    fetch,
+    run_failed,
+)
+from nbapredicts.live import USER_AGENT
 
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE = ROOT / "data_local" / "sportsdataverse" / "nba_stats_injury_report"
@@ -42,7 +49,6 @@ OUT = ROOT / "data_local" / "injury_pdfs"
 CACHED = ROOT / "cache.nosync" / "injury_reports"  # the archive's daily copies
 URL = "https://ak-static.cms.nba.com/referee/injury/{name}"
 SWITCH = pd.Timestamp("2025-12-21")  # 15-minute names from here on
-USER_AGENT = "research-client/1.0"
 PAUSE = 1.0
 STREAK = 25  # transient failures with no file saved between them: stop
 
@@ -93,37 +99,38 @@ def main() -> None:
     log.info("%d versions listed; %d to fetch", len(names), len(todo))
     session = requests.Session()
     session.headers["User-Agent"] = USER_AGENT
-    got = failed = transient = 0
+    got = failed = 0
+    transient = Streak(STREAK)  # a 403 or 404 neither counts nor resets it
     since_saved: list[str] = []  # 403/404 names since the last file saved
     for i, name in enumerate(todo):
         time.sleep(PAUSE)
-        resp = None
-        for attempt in range(4):  # the CDN drops a connection now and then
-            try:
-                resp = session.get(URL.format(name=name), timeout=60)
-                break
-            except requests.RequestException as err:
-                log.warning("%s: %s (retry %d)", name, err, attempt + 1)
-                time.sleep(30 * (attempt + 1))
+        # The CDN drops a connection now and then; every status is an
+        # answer here (403 is "missing" as well as a refusal).
+        try:
+            resp = fetch(
+                session, URL.format(name=name), tries=4, wait=30, refuse=(), retry=()
+            )
+        except GaveUp:
+            resp = None
         status = resp.status_code if resp is not None else "no answer"
         if status == 200 and resp.content[:4] == b"%PDF":
             atomic_write_bytes(OUT / name, resp.content)
             got += 1
-            since_saved, transient = [], 0
+            since_saved = []
+            transient.ok()
         elif status in (403, 404):
             missing.add(name)
             since_saved.append(name)
         else:
             failed += 1  # not marked missing: a later run tries again
-            transient += 1
             log.warning("%s: %s; tried again next run", name, status)
-            if transient >= STREAK:
+            if transient.failed():
                 kept = missing - set(since_saved)
                 atomic_write_text(missing_path, json.dumps(sorted(kept)))
                 log.error(
                     "%d transient failures since the last file saved (last: %s): "
                     "stopping",
-                    transient,
+                    transient.count,
                     status,
                 )
                 sys.exit(2)

@@ -96,7 +96,15 @@ def test_a_failed_open_data_stamp_write_keeps_the_old_stamp(od, monkeypatch):
     folder = od.OUT / "huggingface" / "a__one"
     folder.mkdir(parents=True)
     (folder / ".revision").write_text("r1")
-    monkeypatch.setattr("os.fsync", disk_error)
+    synced = []
+
+    def stamp_disk_error(fd):  # the data file is written; the stamp is not
+        synced.append(fd)
+        if len(synced) > 1:
+            raise OSError("disk full")
+
+    monkeypatch.setattr("os.fsync", stamp_disk_error)
     with pytest.raises(OSError, match="disk full"):
         od.hf_dataset(StubSession(hf_route), "a/one", "cc0-1.0")
+    assert (folder / "d.csv").read_bytes() == b"x\n"
     assert (folder / ".revision").read_text() == "r1"

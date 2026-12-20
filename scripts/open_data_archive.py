@@ -36,12 +36,11 @@ from pathlib import Path
 
 import requests
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from archive_io import atomic_write_text  # noqa: E402
+from nbapredicts.archive_io import atomic_write_bytes, atomic_write_text
+from nbapredicts.live import USER_AGENT
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data_local" / "open"
-USER_AGENT = "research-client/1.0"
 HF_DATASETS = {
     "minmaxxxer/nba-closing-lines-ats-2024-25": "cc-by-4.0",
     "minmaxxxer/nba-closing-lines-ats-2025-26": "cc-by-4.0",
@@ -90,9 +89,7 @@ def hf_dataset(s: requests.Session, name: str, licence: str) -> bool:
         )
         resp.raise_for_status()
         dest.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dest.with_name(dest.name + ".tmp")
-        tmp.write_bytes(resp.content)
-        tmp.rename(dest)
+        atomic_write_bytes(dest, resp.content)
         time.sleep(0.2)
     stamp.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_text(stamp, revision)

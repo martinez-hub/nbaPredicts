@@ -94,8 +94,7 @@ def main() -> None:
         type=int,
         nargs="+",
         default=None,
-        help="rebuild only these seasons' files (the current one is also written"
-        " by the daily runs)",
+        help="rebuild only these seasons' files",
     )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")

@@ -29,13 +29,12 @@ from pathlib import Path
 
 import requests
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from archive_io import atomic_write_text, run_failed  # noqa: E402
+from nbapredicts.archive_io import Streak, atomic_write_text, run_failed
+from nbapredicts.live import USER_AGENT
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data_local" / "sportsdataverse"
 RELEASES = "https://api.github.com/repos/sportsdataverse/sportsdataverse-data/releases"
-USER_AGENT = "research-client/1.0"
 FAILURES_IN_A_ROW = 10  # downloads that fail in a row stop the run
 
 log = logging.getLogger("sportsdataverse_pin")
@@ -100,7 +99,8 @@ def main() -> None:
     releases = nba_releases(session)
     if args.tags:
         releases = [r for r in releases if r["tag_name"] in args.tags]
-    fetched = failed = in_a_row = 0
+    fetched = failed = 0
+    streak = Streak(FAILURES_IN_A_ROW)
     stopped = False
     for rel in releases:
         tag = rel["tag_name"]
@@ -125,13 +125,12 @@ def main() -> None:
                 log.warning("%s: %s, kept the old copy", key, problem)
                 tmp.unlink(missing_ok=True)
                 failed += 1
-                in_a_row += 1
-                if in_a_row >= FAILURES_IN_A_ROW:
-                    log.error("%d downloads in a row failed: stopping", in_a_row)
+                if streak.failed():
+                    log.error("%d downloads in a row failed: stopping", streak.count)
                     stopped = True
                     break
                 continue
-            in_a_row = 0
+            streak.ok()
             tmp.rename(path)
             manifest[key] = stamp
             fetched += 1

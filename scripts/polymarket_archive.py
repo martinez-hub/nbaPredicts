@@ -31,14 +31,12 @@ or when 10 items in a row failed (they stop there).
 from __future__ import annotations
 
 import argparse
-import csv
 import gzip
 import json
 import logging
 import os
 import re
 import sys
-import time
 import zlib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -46,10 +44,17 @@ from pathlib import Path
 import pandas as pd
 import requests
 
+from nbapredicts.archive_io import (
+    Refused,
+    Streak,
+    atomic_write_text,
+    fetch,
+    run_failed,
+    write_csv_gz,
+)
+from nbapredicts.archive_io import write_json_gz as write_json
 from nbapredicts.collect import Store
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from archive_io import atomic_write_text, retry_after, run_failed  # noqa: E402
+from nbapredicts.live import USER_AGENT
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data_local" / "polymarket"
@@ -59,7 +64,6 @@ NBA_SERIES = 10345  # Polymarket's NBA game series; it starts with 2025-26
 FIRST_DAY = "2024-04-01"  # the first NBA game markets (2024 playoffs)
 GAME_SLUG = re.compile(r"^nba-([a-z]{3})-([a-z]{3})-(\d{4}-\d{2}-\d{2})$")
 PAUSE = 0.25  # seconds between requests: about 4 a second, far under the limits
-USER_AGENT = "research-client/1.0"
 TRADE_FIELDS = ["timestamp", "side", "outcome_index", "price", "size"]
 FAILURES_IN_A_ROW = 10  # the API is down or refusing us: stop, don't wait out each
 RECHECK = timedelta(days=60)  # how long the Data API keeps 5-minute points
@@ -82,43 +86,26 @@ ITEM_ERRORS = (
 log = logging.getLogger("polymarket_archive")
 
 
-class Refused(RuntimeError):
-    """The server refused us; the run stops instead of working around it."""
-
-
 def request(
     session: requests.Session, method: str, url: str, pause: float = PAUSE, **kwargs
 ) -> object:
-    for attempt in range(6):
-        time.sleep(pause)
-        try:
-            resp = session.request(method, url, timeout=60, **kwargs)
-        except requests.RequestException as err:
-            log.warning("%s: %s (retry %d)", url, err, attempt + 1)
-            time.sleep(10 * (attempt + 1))
-            continue
-        if resp.status_code in (401, 403, 451):
-            raise Refused(f"{resp.status_code} from {resp.url}")
-        if resp.status_code in (429, 500, 502, 503, 504):
-            wait = retry_after(resp, 10 * (attempt + 1))
-            log.warning("%s: %d, waiting %.0f s", url, resp.status_code, wait)
-            time.sleep(wait)
-            continue
-        resp.raise_for_status()
-        return resp.json()
-    raise RuntimeError(f"{url} kept failing")
+    """The JSON answer. 401, 403 and 451 raise Refused; 429 and 5xx are
+    tried again (6 tries); other errors raise at once."""
+    resp = fetch(
+        session,
+        url,
+        method=method,
+        tries=6,
+        pause=pause,
+        refuse=(401, 403, 451),
+        **kwargs,
+    )
+    resp.raise_for_status()
+    return resp.json()
 
 
 def get(session: requests.Session, url: str, **params) -> object:
     return request(session, "GET", url, params=params)
-
-
-def write_json(path: Path, obj: object) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    with gzip.open(tmp, "wt") as f:
-        json.dump(obj, f)
-    tmp.rename(path)
 
 
 def read_json(path: Path) -> object:
@@ -499,7 +486,8 @@ def archive_prices(
         len({j[3] for j in jobs}),
         len(again),
     )
-    saved = still_empty = timeless = in_a_row = 0
+    saved = still_empty = timeless = 0
+    streak = Streak(FAILURES_IN_A_ROW)
     failed = unreadable + len(skipped)
     for i, (path, token, m, _slug) in enumerate(jobs):
         start = _time(m.get("startDate")) or _time(m.get("createdAt"))
@@ -513,13 +501,12 @@ def archive_prices(
             raise
         except ITEM_ERRORS as err:
             failed += 1
-            in_a_row += 1
             log.warning("prices: %s (%s) failed: %s", m["id"], path.name, err)
-            if in_a_row >= FAILURES_IN_A_ROW:
-                log.error("prices: %d tokens in a row failed: stopping", in_a_row)
+            if streak.failed():
+                log.error("prices: %d tokens in a row failed: stopping", streak.count)
                 return saved, failed, True
             continue
-        in_a_row = 0
+        streak.ok()
         if path in again:
             old = again[path]
             merged = _merged(old, hist)
@@ -587,7 +574,8 @@ def archive_trades(
     todo = markets(kinds, skipped)
     log.info("%d markets", len(todo))
     now = datetime.now(UTC)
-    saved = still_empty = in_a_row = 0
+    saved = still_empty = 0
+    streak = Streak(FAILURES_IN_A_ROW)
     failed = len(skipped)
     for i, (slug, m) in enumerate(todo):
         path = OUT / "trades" / slug / f"{m['id']}.csv.gz"
@@ -615,24 +603,19 @@ def archive_trades(
         except ITEM_ERRORS as err:
             # No file is written, so the next run tries this market again.
             failed += 1
-            in_a_row += 1
             log.warning("trades: skipping %s for now: %s", m["id"], err)
-            if in_a_row >= FAILURES_IN_A_ROW:
-                log.error("trades: %d markets in a row failed: stopping", in_a_row)
+            if streak.failed():
+                log.error("trades: %d markets in a row failed: stopping", streak.count)
                 return saved, failed, True
             continue
-        in_a_row = 0
+        streak.ok()
         if old_rows is not None and (not rows or len(rows) < old_rows):
             still_empty += 1
             _touch(path)
             continue
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        with gzip.open(tmp, "wt", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=TRADE_FIELDS)
-            w.writeheader()
-            w.writerows(sorted(rows, key=lambda r: r["timestamp"] or 0))
-        tmp.rename(path)
+        write_csv_gz(
+            path, TRADE_FIELDS, sorted(rows, key=lambda r: r["timestamp"] or 0)
+        )
         saved += 1
         if i % 50 == 0:
             log.info("trades: %d of %d markets", i, len(todo))

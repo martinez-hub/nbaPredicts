@@ -34,6 +34,8 @@ SDV = DL / "sportsdataverse/nba_crosswalk"
 
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
+import polymarket_archive as pa  # noqa: E402
+
 from nbapredicts.collect import Store  # noqa: E402
 from nbapredicts.injuries import normalize_name  # noqa: E402
 
@@ -172,8 +174,6 @@ def teams() -> tuple[pd.DataFrame, pd.DataFrame]:
             "short": cw["espn_short_name"],
         }
     )
-    import polymarket_archive as pa
-
     events = [pa.read_json(p) for p in sorted((pa.OUT / "events").glob("*.json.gz"))]
     ours = json.loads((ROOT / "data/teams.json").read_text())
     codes = pa.team_codes(events, ours)
@@ -263,8 +263,6 @@ def games(team_map: pd.DataFrame) -> pd.DataFrame:
     )
 
     # Polymarket: event slugs -> date and teams.
-    import polymarket_archive as pa
-
     code2nba = team_map.dropna(subset=["polymarket_code"]).set_index("polymarket_code")[
         "nba_team_id"
     ]

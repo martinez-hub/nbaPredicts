@@ -25,12 +25,15 @@ import gzip
 import json
 import logging
 import sys
-import time
 from pathlib import Path
 from urllib.parse import quote, unquote, urlencode
 
 import pandas as pd
 import requests
+from history_archive import WIKIMEDIA_USER_AGENT  # scripts/ is on sys.path
+
+from nbapredicts import archive_io
+from nbapredicts.archive_io import AllBut, GaveUp, Refused, Streak, write_json_gz
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data_local" / "history" / "wikipedia"
@@ -41,11 +44,6 @@ VIEWS = (
 )
 SUMMARY = "https://en.wikipedia.org/api/rest_v1/page/summary/{title}"
 API = "https://en.wikipedia.org/w/api.php"
-# The project's page as the contact Wikimedia asks for.
-USER_AGENT = (
-    "nbaPredicts-research/1.0 (https://github.com/martinez-hub/nbaPredicts) "
-    f"python-requests/{requests.__version__}"
-)
 FIRST_DAY = "20150701"  # the first day Wikimedia's API has
 PAUSE = 0.5  # seconds between requests: well under 200 a minute
 TRIES = 6
@@ -55,41 +53,25 @@ MAX_GIVE_UPS = 5  # in a row: the API is not answering, so stop
 log = logging.getLogger("wikipedia_archive")
 
 
-class GaveUp(Exception):
-    """No answer after every try (throttled, or the server failing)."""
-
-
-def retry_after(resp: requests.Response, attempt: int) -> float:
-    try:
-        return float(resp.headers["Retry-After"]) + 1
-    except (KeyError, ValueError):
-        return 10.0 * (attempt + 1)
-
-
 def fetch(s: requests.Session, url: str) -> dict | None:
     """The JSON at url, or None when the API has nothing for it (404).
-    Raises GaveUp when every try is throttled or fails."""
-    for attempt in range(TRIES):
-        time.sleep(PAUSE)
-        try:
-            resp = s.get(url, timeout=60)
-        except requests.RequestException as err:  # timeouts happen; retry
-            log.warning("%s: %s (try %d)", url, err, attempt + 1)
-            time.sleep(30 * (attempt + 1))
-            continue
-        if resp.status_code == 200:
-            return resp.json()
-        if resp.status_code == 404:
-            return None
-        if resp.status_code in (401, 403):
-            log.error("refused (%d) at %s: stopping", resp.status_code, url)
-            sys.exit(2)
-        wait = retry_after(resp, attempt)
-        log.warning(
-            "%d at %s: waiting %.0fs (try %d)", resp.status_code, url, wait, attempt + 1
+    Raises GaveUp when every try is throttled or fails: any other answer
+    waits its Retry-After plus a second (else 10 s x try), no answer
+    30 s x try."""
+    try:
+        resp = archive_io.fetch(
+            s,
+            url,
+            tries=TRIES,
+            pause=PAUSE,
+            error_wait=30,
+            pad=1,
+            retry=AllBut(200, 404),
         )
-        time.sleep(wait)
-    raise GaveUp(url)
+    except Refused as err:
+        log.error("refused (%s): stopping", err)
+        sys.exit(2)
+    return None if resp.status_code == 404 else resp.json()
 
 
 def batch_views(s: requests.Session, titles: list[str]) -> dict[str, dict[str, int]]:
@@ -136,14 +118,6 @@ def load(dest: Path) -> dict:
         return json.load(f)
 
 
-def save(dest: Path, record: dict) -> None:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_suffix(".tmp")
-    with gzip.open(tmp, "wt") as f:
-        json.dump(record, f)
-    tmp.rename(dest)
-
-
 def last_day(dest: Path) -> str | None:
     return max((v["day"] for v in load(dest)["views"]), default=None)
 
@@ -159,7 +133,7 @@ def add_days(dest: Path, views: dict[str, int]) -> int:
     new = [{"day": d, "views": n} for d, n in sorted(views.items()) if d > last]
     if new:
         record["views"] += new
-        save(dest, record)
+        write_json_gz(dest, record)
     return len(new)
 
 
@@ -181,7 +155,7 @@ def main() -> None:
     articles = players.dropna(subset=["article"]).drop_duplicates("p")
     end = (pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=1)).strftime("%Y%m%d")
     s = requests.Session()
-    s.headers["User-Agent"] = USER_AGENT
+    s.headers["User-Agent"] = WIKIMEDIA_USER_AGENT
 
     due, new_players = [], []
     for row in articles.itertuples(index=False):
@@ -199,16 +173,16 @@ def main() -> None:
         len(new_players),
     )
 
-    added = new = gave_up = in_a_row = 0
+    added = new = gave_up = 0
+    streak = Streak(MAX_GIVE_UPS)
 
     def gave_up_on(what: str, err: GaveUp) -> None:
         # Nothing is written, so the next run asks again.
-        nonlocal gave_up, in_a_row
+        nonlocal gave_up
         gave_up += 1
-        in_a_row += 1
         log.warning("gave up on %s for now: %s", what, err)
-        if in_a_row >= MAX_GIVE_UPS:
-            log.error("%d requests in a row got no answer: stopping", in_a_row)
+        if streak.failed():
+            log.error("%d requests in a row got no answer: stopping", streak.count)
             sys.exit(1)
 
     for i in range(0, len(due), BATCH):
@@ -220,7 +194,7 @@ def main() -> None:
         except GaveUp as err:
             gave_up_on(f"{len(chunk)} top-ups", err)
             continue
-        in_a_row = 0
+        streak.ok()
         for row, dest, title, rest_title in chunk:
             views = got.get(title, {})
             last = last_day(dest)
@@ -230,7 +204,7 @@ def main() -> None:
                 except GaveUp as err:
                     gave_up_on(row.qid, err)
                     continue
-                in_a_row = 0
+                streak.ok()
             else:
                 added += add_days(dest, views)
 
@@ -243,8 +217,8 @@ def main() -> None:
         except GaveUp as err:
             gave_up_on(row.qid, err)
             continue
-        in_a_row = 0
-        save(
+        streak.ok()
+        write_json_gz(
             dest,
             {
                 "wikidata": row.qid,

@@ -51,8 +51,7 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from archive_io import atomic_write_text  # noqa: E402
+from nbapredicts.archive_io import atomic_write_text
 
 ROOT = Path("/Volumes/ExtremeSSD/nbaPredicts")
 LOCK = Path.home() / ".local/share/nbapredicts/refresh.lock"

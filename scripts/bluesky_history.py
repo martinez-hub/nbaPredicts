@@ -14,19 +14,14 @@ in the logger.
 
 from __future__ import annotations
 
-import csv
-import gzip
 import logging
 import sys
-import time
 from pathlib import Path
 
 import requests
 
+from nbapredicts.archive_io import AllBut, Refused, fetch, write_csv_gz
 from nbapredicts.live import BLUESKY, BLUESKY_ACCOUNTS, USER_AGENT, bluesky_posts
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from archive_io import retry_after  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data_local" / "history" / "bluesky"
@@ -40,23 +35,12 @@ def get_page(s: requests.Session, handle: str, cursor: str | None) -> dict:
     params = {"actor": handle, "limit": PAGE, "filter": "posts_no_replies"}
     if cursor:
         params["cursor"] = cursor
-    for attempt in range(5):
-        time.sleep(PAUSE)
-        try:
-            resp = s.get(BLUESKY, params=params, timeout=60)
-        except requests.RequestException as err:
-            log.warning("%s: %s (try %d)", handle, err, attempt + 1)
-            time.sleep(10 * (attempt + 1))
-            continue
-        if resp.status_code == 200:
-            return resp.json()
-        if resp.status_code in (401, 403):
-            log.error("refused (%d) for %s: stopping", resp.status_code, handle)
-            sys.exit(2)
-        wait = retry_after(resp, 10 * (attempt + 1))
-        log.warning("%s: %d, waiting %.0fs", handle, resp.status_code, wait)
-        time.sleep(wait)
-    raise RuntimeError(f"{handle}: no answer after 5 tries")
+    try:  # any answer but 200 (or a refusal) is asked again
+        resp = fetch(s, BLUESKY, tries=5, pause=PAUSE, retry=AllBut(200), params=params)
+    except Refused as err:
+        log.error("refused (%s) for %s: stopping", err, handle)
+        sys.exit(2)
+    return resp.json()
 
 
 def account_history(s: requests.Session, handle: str) -> list[dict]:
@@ -73,16 +57,6 @@ def account_history(s: requests.Session, handle: str) -> list[dict]:
             return sorted(posts.values(), key=lambda p: p["indexed_at"] or "")
 
 
-def save(dest: Path, rows: list[dict]) -> None:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_suffix(".tmp")
-    with gzip.open(tmp, "wt", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
-        w.writeheader()
-        w.writerows(rows)
-    tmp.rename(dest)
-
-
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     s = requests.Session()
@@ -92,7 +66,7 @@ def main() -> None:
         if not rows:
             log.warning("%s: no posts", handle)
             continue
-        save(OUT / f"{handle}.csv.gz", rows)
+        write_csv_gz(OUT / f"{handle}.csv.gz", list(rows[0]), rows)
         log.info(
             "%s: %d posts, %s to %s",
             handle,

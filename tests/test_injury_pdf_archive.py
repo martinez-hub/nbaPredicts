@@ -7,6 +7,7 @@ import json
 
 import pandas as pd
 import pytest
+import requests
 
 from .archive_stubs import StubSession, answer, exit_code, load
 
@@ -162,3 +163,38 @@ def test_a_transient_failure_before_a_saved_file_is_not_recorded(ip, monkeypatch
     code, _ = run(ip, monkeypatch, route)
     assert code == 0  # one saved, one failed
     assert missing(ip) == []
+
+
+def test_a_dropped_connection_is_tried_4_times(ip, monkeypatch):
+    (name,) = listed(ip, 1)
+    waits = []
+    monkeypatch.setattr(ip.time, "sleep", waits.append)
+    dropped = requests.ConnectionError("connection dropped")
+    code, session = run(ip, monkeypatch, lambda *a: dropped)
+    assert code == 1  # no answer: transient, nothing saved
+    assert len(session.calls) == 4
+    assert waits == [1.0, 30, 60, 90, 120]
+    assert missing(ip) == []
+
+
+def test_a_dropped_connection_then_the_file(ip, monkeypatch):
+    (name,) = listed(ip, 1)
+    waits = []
+    monkeypatch.setattr(ip.time, "sleep", waits.append)
+    answers = [requests.ConnectionError("connection dropped"), answer(200, PDF)]
+    code, session = run(ip, monkeypatch, lambda *a: answers.pop(0))
+    assert code == 0
+    assert len(session.calls) == 2
+    assert waits == [1.0, 30]
+    assert (ip.OUT / name).read_bytes() == PDF
+
+
+def test_a_403_between_transient_failures_does_not_reset_the_count(ip, monkeypatch):
+    names = listed(ip, 40)
+
+    def route(method, url, params):
+        return answer(403) if url.endswith(names[20]) else answer(503)
+
+    code, session = run(ip, monkeypatch, route)
+    assert code == 2
+    assert len(session.calls) == 20 + 1 + 5  # the 25th transient failure stops it

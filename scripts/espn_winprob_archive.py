@@ -30,11 +30,9 @@ from pathlib import Path
 
 import pandas as pd
 
+from nbapredicts.archive_io import atomic_write_bytes, run_failed
 from nbapredicts.collect import Store
 from nbapredicts.espn import ESPNClient
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from archive_io import atomic_write_bytes, run_failed  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data_local" / "espn_winprob"

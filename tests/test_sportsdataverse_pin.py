@@ -104,4 +104,4 @@ def test_downloads_stop_after_failures_in_a_row(sp, monkeypatch):
     code, session = run(sp, monkeypatch, route_for(rels, lambda url: answer(429)))
     assert code == 1
     downloads = [url for _, url, _ in session.calls if "example.invalid" in url]
-    assert len(downloads) < 30
+    assert len(downloads) == sp.FAILURES_IN_A_ROW == 10
