@@ -304,10 +304,22 @@ def find_events(session: requests.Session) -> tuple[int, int]:
     return written, unreadable
 
 
-def markets(kinds: set[str] | None) -> list[tuple[str, dict]]:
+def markets(
+    kinds: set[str] | None, skipped: list[Path] | None = None
+) -> list[tuple[str, dict]]:
+    """(slug, market) for every market of the kinds in the saved events. An
+    event file that cannot be read is left out and added to skipped."""
     out = []
     for path in sorted((OUT / "events").glob("*.json.gz")):
-        event = read_json(path)
+        try:
+            event = read_json(path)
+        except UNREADABLE as err:
+            event = None
+            log.warning("%s: cannot be read (%s); its markets are skipped", path, err)
+        if not isinstance(event, dict) or "slug" not in event:
+            if skipped is not None:
+                skipped.append(path)
+            continue
         for m in event.get("markets", []):
             kind = m.get("sportsMarketType") or "moneyline"
             if kinds is None or kind in kinds:
@@ -453,7 +465,8 @@ def archive_prices(
     jobs: list[tuple[Path, str, dict, str]] = []
     again: dict[Path, list] = {}  # saved points of each file asked again
     unreadable = 0
-    for slug, m in markets(kinds):
+    skipped: list[Path] = []  # event files that cannot be read
+    for slug, m in markets(kinds, skipped):
         tokens = json.loads(m.get("clobTokenIds") or "[]")
         if (m.get("sportsMarketType") or "moneyline") != "moneyline":
             tokens = tokens[:1]
@@ -487,7 +500,7 @@ def archive_prices(
         len(again),
     )
     saved = still_empty = timeless = in_a_row = 0
-    failed = unreadable
+    failed = unreadable + len(skipped)
     for i, (path, token, m, _slug) in enumerate(jobs):
         start = _time(m.get("startDate")) or _time(m.get("createdAt"))
         end = _time(m.get("closedTime")) or _time(m.get("endDate"))
@@ -531,7 +544,7 @@ def archive_prices(
         "%d without a start or end time",
         saved,
         failed,
-        unreadable,
+        unreadable + len(skipped),
         still_empty,
         timeless,
     )
@@ -570,10 +583,12 @@ def archive_trades(
     (within RECHECK), and one with no trades once more by the next day's run
     (TRADES_RECHECK); the new list replaces the file only when it is at least
     as long."""
-    todo = markets(kinds)
+    skipped: list[Path] = []  # event files that cannot be read
+    todo = markets(kinds, skipped)
     log.info("%d markets", len(todo))
     now = datetime.now(UTC)
-    saved = failed = still_empty = in_a_row = 0
+    saved = still_empty = in_a_row = 0
+    failed = len(skipped)
     for i, (slug, m) in enumerate(todo):
         path = OUT / "trades" / slug / f"{m['id']}.csv.gz"
         if not m.get("conditionId"):

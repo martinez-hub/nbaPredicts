@@ -152,6 +152,11 @@ SLUG = "nba-bos-nyk-2026-12-10"
 NOW = datetime.now(UTC)
 
 
+def _serve(pa, monkeypatch, todo: list) -> None:
+    """Stand in for markets(): these (slug, market) pairs, no event files."""
+    monkeypatch.setattr(pa, "markets", lambda kinds, skipped=None: todo)
+
+
 @pytest.fixture()
 def pm(pa, tmp_path, monkeypatch):
     monkeypatch.setattr(pa, "OUT", tmp_path / "polymarket")
@@ -175,7 +180,7 @@ def _trades_page(method, url, params):
 
 def test_trades_that_all_fail_exit_1(pm, monkeypatch):
     todo = [(SLUG, _market(i, NOW, "moneyline")) for i in range(3)]
-    monkeypatch.setattr(pm, "markets", lambda kinds: todo)
+    _serve(pm, monkeypatch, todo)
     session = StubSession(lambda method, url, params: answer(410))
     assert _run(pm, monkeypatch, session, "trades", "--kinds", "all") == 1
     assert len(session.calls) == 3
@@ -187,7 +192,7 @@ def test_trades_that_all_fail_exit_1(pm, monkeypatch):
 )
 def test_a_refusal_stops_the_run_with_exit_2(pm, monkeypatch, argv):
     todo = [(SLUG, _market(i, NOW, "moneyline")) for i in range(3)]
-    monkeypatch.setattr(pm, "markets", lambda kinds: todo)
+    _serve(pm, monkeypatch, todo)
     session = StubSession(lambda method, url, params: answer(403))
     assert _run(pm, monkeypatch, session, *argv) == 2
     assert len(session.calls) == 1
@@ -195,7 +200,7 @@ def test_a_refusal_stops_the_run_with_exit_2(pm, monkeypatch, argv):
 
 def test_trades_with_most_saved_exit_0(pm, monkeypatch):
     todo = [(SLUG, _market(i, NOW, "moneyline")) for i in range(3)]
-    monkeypatch.setattr(pm, "markets", lambda kinds: todo)
+    _serve(pm, monkeypatch, todo)
     session = StubSession(_trades_page)
     assert _run(pm, monkeypatch, session, "trades", "--kinds", "all") == 0
     assert len(list(pm.OUT.rglob("*.csv.gz"))) == 2
@@ -203,7 +208,7 @@ def test_trades_with_most_saved_exit_0(pm, monkeypatch):
 
 def test_trades_stop_after_failures_in_a_row(pm, monkeypatch):
     todo = [(SLUG, _market(i, NOW, "moneyline")) for i in range(30)]
-    monkeypatch.setattr(pm, "markets", lambda kinds: todo)
+    _serve(pm, monkeypatch, todo)
     session = StubSession(lambda method, url, params: answer(410))
     assert _run(pm, monkeypatch, session, "trades", "--kinds", "all") == 1
     assert len(session.calls) < 30
@@ -227,7 +232,7 @@ def _price_file(pa, i: int):
 
 
 def test_an_empty_price_answer_fails_and_is_asked_again(pm, monkeypatch):
-    monkeypatch.setattr(pm, "markets", lambda kinds: [(SLUG, _market(1, NOW))])
+    _serve(pm, monkeypatch, [(SLUG, _market(1, NOW))])
     prices = Prices()
     monkeypatch.setattr(pm, "price_history", prices)
     session = StubSession(lambda *a: AssertionError("no network"))
@@ -243,7 +248,7 @@ def test_an_empty_price_answer_fails_and_is_asked_again(pm, monkeypatch):
 
 def test_an_old_empty_price_file_is_not_asked_again(pm, monkeypatch):
     old = NOW - timedelta(days=200)
-    monkeypatch.setattr(pm, "markets", lambda kinds: [(SLUG, _market(1, old))])
+    _serve(pm, monkeypatch, [(SLUG, _market(1, old))])
     pm.write_json(_price_file(pm, 1), {"market": "1", "token": "t1", "history": []})
     prices = Prices()
     monkeypatch.setattr(pm, "price_history", prices)
@@ -254,7 +259,7 @@ def test_an_old_empty_price_file_is_not_asked_again(pm, monkeypatch):
 
 def test_a_failing_token_does_not_stop_the_rest(pm, monkeypatch):
     todo = [(SLUG, _market(i, NOW)) for i in range(3)]
-    monkeypatch.setattr(pm, "markets", lambda kinds: todo)
+    _serve(pm, monkeypatch, todo)
     point = [{"t": 1, "p": 0.5, "r": 60}]
     prices = Prices({"t1": point, "t2": point}, fail={"t0"})
     monkeypatch.setattr(pm, "price_history", prices)
@@ -267,7 +272,7 @@ def test_a_failing_token_does_not_stop_the_rest(pm, monkeypatch):
 
 def test_prices_stop_after_failures_in_a_row(pm, monkeypatch):
     todo = [(SLUG, _market(i, NOW)) for i in range(30)]
-    monkeypatch.setattr(pm, "markets", lambda kinds: todo)
+    _serve(pm, monkeypatch, todo)
     prices = Prices(fail={f"t{i}" for i in range(30)})
     monkeypatch.setattr(pm, "price_history", prices)
     session = StubSession(lambda *a: AssertionError("no network"))
@@ -277,7 +282,7 @@ def test_prices_stop_after_failures_in_a_row(pm, monkeypatch):
 
 def test_markets_without_times_are_counted(pm, monkeypatch, caplog):
     timeless = _market(1, NOW, startDate=None, closedTime=None)
-    monkeypatch.setattr(pm, "markets", lambda kinds: [(SLUG, timeless)])
+    _serve(pm, monkeypatch, [(SLUG, timeless)])
     prices = Prices()
     monkeypatch.setattr(pm, "price_history", prices)
     caplog.set_level(logging.INFO)
@@ -387,7 +392,7 @@ def test_an_old_open_event_is_not_looked_up_again(pm, monkeypatch, tmp_path):
 )
 def test_a_malformed_price_page_is_a_failure_not_a_crash(pm, monkeypatch, page):
     todo = [(SLUG, _market(i, NOW)) for i in range(3)]
-    monkeypatch.setattr(pm, "markets", lambda kinds: todo)
+    _serve(pm, monkeypatch, todo)
     good = json.dumps({"data": [{"timestamp": 1, "price": 0.5}]}).encode()
 
     def route(method, url, params):
@@ -403,7 +408,7 @@ def test_a_malformed_price_page_is_a_failure_not_a_crash(pm, monkeypatch, page):
 )
 def test_a_malformed_trades_page_is_a_failure_not_a_crash(pm, monkeypatch, page):
     todo = [(SLUG, _market(i, NOW, "moneyline")) for i in range(3)]
-    monkeypatch.setattr(pm, "markets", lambda kinds: todo)
+    _serve(pm, monkeypatch, todo)
 
     def route(method, url, params):
         if params["condition"] == "0x0":
@@ -421,7 +426,7 @@ def _trade_rows(pa, i: int) -> list[dict]:
 
 
 def test_an_empty_trades_answer_is_asked_again_while_recent(pm, monkeypatch):
-    monkeypatch.setattr(pm, "markets", lambda kinds: [(SLUG, _market(1, NOW))])
+    _serve(pm, monkeypatch, [(SLUG, _market(1, NOW))])
     rows = []
 
     def route(method, url, params):
@@ -439,7 +444,7 @@ def test_an_empty_trades_answer_is_asked_again_while_recent(pm, monkeypatch):
 @pytest.mark.parametrize("days_ago", [3, 200])
 def test_an_older_empty_trades_file_is_not_asked_again(pm, monkeypatch, days_ago):
     old = NOW - timedelta(days=days_ago)
-    monkeypatch.setattr(pm, "markets", lambda kinds: [(SLUG, _market(1, old))])
+    _serve(pm, monkeypatch, [(SLUG, _market(1, old))])
     path = pm.OUT / "trades" / SLUG / "1.csv.gz"
     path.parent.mkdir(parents=True)
     with gzip.open(path, "wt", newline="") as f:
@@ -476,7 +481,7 @@ def _price_answer(points):
 def test_prices_saved_while_open_are_fetched_again_once_settled(
     pm, monkeypatch, saved_at
 ):
-    monkeypatch.setattr(pm, "markets", lambda kinds: [(SLUG, _settled(1))])
+    _serve(pm, monkeypatch, [(SLUG, _settled(1))])
     path = _price_file(pm, 1)
     old = [{"t": 60, "p": 0.4, "r": 60}]
     pm.write_json(path, {"market": "1", "token": "t1", "history": old})
@@ -494,7 +499,7 @@ def test_prices_saved_while_open_are_fetched_again_once_settled(
 
 def test_an_empty_refetch_keeps_the_prices_saved_while_open(pm, monkeypatch, caplog):
     caplog.set_level(logging.INFO)
-    monkeypatch.setattr(pm, "markets", lambda kinds: [(SLUG, _settled(1))])
+    _serve(pm, monkeypatch, [(SLUG, _settled(1))])
     path = _price_file(pm, 1)
     old = [{"t": 60, "p": 0.4, "r": 60}]
     pm.write_json(path, {"market": "1", "token": "t1", "history": old})
@@ -531,7 +536,7 @@ def _trades_answer(n):
 def test_trades_saved_while_open_are_fetched_again_once_settled(
     pm, monkeypatch, saved_at
 ):
-    monkeypatch.setattr(pm, "markets", lambda kinds: [(SLUG, _settled(1))])
+    _serve(pm, monkeypatch, [(SLUG, _settled(1))])
     path = _write_trades(pm, 1, [{"timestamp": 0, "side": "BUY", "price": 0.5}])
     _age(path, CLOSED - timedelta(hours=2) if saved_at == "open" else NOW)
     session = StubSession(_trades_answer(3))
@@ -541,7 +546,7 @@ def test_trades_saved_while_open_are_fetched_again_once_settled(
 
 @pytest.mark.parametrize("answered", [0, 1])
 def test_a_shorter_trades_answer_keeps_the_saved_file(pm, monkeypatch, answered):
-    monkeypatch.setattr(pm, "markets", lambda kinds: [(SLUG, _settled(1))])
+    _serve(pm, monkeypatch, [(SLUG, _settled(1))])
     rows = [{"timestamp": t, "side": "BUY", "price": 0.5} for t in range(2)]
     path = _write_trades(pm, 1, rows)
     _age(path, CLOSED - timedelta(hours=2))
@@ -554,7 +559,7 @@ CUT = gzip.compress(b"timestamp,side,outcome_index,price,size\r\n")[:-6]
 
 
 def test_an_unreadable_trades_file_is_asked_again(pm, monkeypatch):
-    monkeypatch.setattr(pm, "markets", lambda kinds: [(SLUG, _settled(1))])
+    _serve(pm, monkeypatch, [(SLUG, _settled(1))])
     path = pm.OUT / "trades" / SLUG / "1.csv.gz"
     path.parent.mkdir(parents=True)
     path.write_bytes(CUT)
@@ -565,7 +570,7 @@ def test_an_unreadable_trades_file_is_asked_again(pm, monkeypatch):
 
 
 def test_an_unreadable_price_file_is_asked_again(pm, monkeypatch):
-    monkeypatch.setattr(pm, "markets", lambda kinds: [(SLUG, _settled(1))])
+    _serve(pm, monkeypatch, [(SLUG, _settled(1))])
     path = _price_file(pm, 1)
     path.parent.mkdir(parents=True)
     path.write_bytes(CUT)
@@ -598,3 +603,31 @@ def test_an_unreadable_event_that_stays_unreadable_exits_1(pm, monkeypatch, tmp_
     path.write_bytes(CUT)
     session = StubSession(lambda *a: answer(body=b"[]"))
     assert _run(pm, monkeypatch, session, "events") == 1
+
+
+def _save_event(pa, slug: str, markets: list[dict]) -> None:
+    event = {"id": slug, "slug": slug, "closed": True, "markets": markets}
+    pa.write_json(pa.OUT / "events" / f"{slug}.json.gz", event)
+
+
+@pytest.mark.parametrize(
+    "argv", [("prices",), ("trades", "--kinds", "all")], ids=["prices", "trades"]
+)
+@pytest.mark.parametrize("with_good", [False, True], ids=["alone", "with a good one"])
+def test_an_unreadable_event_file_is_skipped_and_counted(
+    pm, monkeypatch, argv, with_good
+):
+    bad = pm.OUT / "events" / "nba-aaa-bbb-2026-12-01.json.gz"
+    bad.parent.mkdir(parents=True)
+    bad.write_bytes(CUT)
+    if with_good:
+        _save_event(pm, SLUG, [_market(1, NOW, "moneyline")])
+
+    def route(method, url, params):
+        if "token_id" in params:
+            return _price_answer([60])(method, url, params)
+        return _trades_answer(1)(method, url, params)
+
+    # Alone: nothing saved and one failure; with a good event: one of each.
+    assert _run(pm, monkeypatch, StubSession(route), *argv) == (0 if with_good else 1)
+    assert bool(list(pm.OUT.glob("*/" + SLUG + "/*"))) is with_good
