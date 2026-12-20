@@ -18,8 +18,11 @@ and a refusal stops the run rather than being worked around.
 Each step skips what is already on disk, so a stopped run resumes. Some
 saved files are fetched again while the game is recent: an event saved
 before it settled (so its markets are archived while their 1-minute points
-are served; the settled copy replaces it), a price history with no points,
-and a trades file with no trades (once, the next day).
+are served; the settled copy replaces it), a price or trades file saved
+before its market closed (new price points are added to the saved ones;
+trades are replaced only by a list at least as long), a price history with
+no points, a trades file with no trades (once, the next day), and a file
+that cannot be read (counted as a failure).
 prices and trades count what they saved and what failed, and exit 1 when
 something failed and nothing was saved, when more failed than were saved,
 or when 10 items in a row failed (they stop there).
@@ -32,9 +35,11 @@ import csv
 import gzip
 import json
 import logging
+import os
 import re
 import sys
 import time
+import zlib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -121,6 +126,25 @@ def read_json(path: Path) -> object:
         return json.load(f)
 
 
+# What reading a cut-off or corrupt gzip file raises.
+UNREADABLE = (OSError, EOFError, ValueError, zlib.error)
+
+
+def _read_or_none(path: Path) -> object | None:
+    """The file's JSON, or None when it cannot be read."""
+    try:
+        return read_json(path)
+    except UNREADABLE as err:
+        log.warning("%s: cannot be read (%s); fetched again", path, err)
+        return None
+
+
+def _saved_closed(path: Path) -> bool | None:
+    """Whether a saved event is settled; None when it cannot be read."""
+    event = _read_or_none(path)
+    return bool(event.get("closed")) if isinstance(event, dict) else None
+
+
 # --------------------------------------------------------------------------
 # Events: one per game
 # --------------------------------------------------------------------------
@@ -184,7 +208,9 @@ def slug_candidates(away: str, home: str, game: pd.Series) -> list[str]:
     return [f"nba-{a}-{h}-{d}" for d in days for a, h in ((away, home), (home, away))]
 
 
-def find_events(session: requests.Session) -> None:
+def find_events(session: requests.Session) -> tuple[int, int]:
+    """Save the game events not on disk yet. Returns (written, unreadable
+    saved copies)."""
     teams = json.loads((ROOT / "data" / "teams.json").read_text())
     events = series_events(session)
     log.info("series %d: %d settled game events", NBA_SERIES, len(events))
@@ -195,7 +221,7 @@ def find_events(session: requests.Session) -> None:
     # pre-settlement prices; a settled copy replaces it, from the series when
     # it lists the event, else from a lookup by slug while the game is recent.
     recent = datetime.now(UTC) - RECHECK
-    replaced = 0
+    replaced = written = unreadable = 0
     compared: set[str] = set()
     for e in events:
         path = OUT / "events" / f"{e['slug']}.json.gz"
@@ -204,10 +230,13 @@ def find_events(session: requests.Session) -> None:
             if not e.get("closed") or end is None or end < recent:
                 continue
             compared.add(e["slug"])
-            if read_json(path).get("closed"):
+            closed = _saved_closed(path)
+            if closed:
                 continue
+            unreadable += closed is None
             replaced += 1
         write_json(path, e)
+        written += 1
     # Before the series existed: look each game up by its slug.
     games = Store(ROOT / "data").load("games")
     games = games[(games["status"] == "final") & (games["start"] >= FIRST_DAY)]
@@ -232,16 +261,18 @@ def find_events(session: requests.Session) -> None:
         saved = next((c for c in cands if c in known), None)
         if saved:
             path = OUT / "events" / f"{saved}.json.gz"
-            if (
-                saved in compared
-                or g["start"] < recent
-                or read_json(path).get("closed")
-            ):
+            if saved in compared or g["start"] < recent:
                 continue
+            closed = _saved_closed(path)
+            if closed:
+                continue
+            unreadable += closed is None
             hits = get(session, f"{GAMMA}/events", slug=saved)
-            if hits and hits[0].get("closed"):
+            # Any copy replaces one that cannot be read.
+            if hits and (closed is None or hits[0].get("closed")):
                 write_json(path, hits[0])
                 replaced += 1
+                written += 1
             else:
                 unsettled += 1
             continue
@@ -255,19 +286,22 @@ def find_events(session: requests.Session) -> None:
             # Saved even before it settles, so its markets get price and trade
             # jobs while their 1-minute points are still served.
             write_json(OUT / "events" / f"{found['slug']}.json.gz", found)
+            written += 1
             known.add(found["slug"])
             unsettled += not found.get("closed")
         else:
             missing.append(g["game_id"])
     log.info(
         "%d events on disk; %d games with no event; %d not settled yet; "
-        "%d saved copies replaced by settled ones",
+        "%d saved copies replaced; %d could not be read",
         len(known),
         len(missing),
         unsettled,
         replaced,
+        unreadable,
     )
     atomic_write_text(missing_path, json.dumps(missing))
+    return written, unreadable
 
 
 def markets(kinds: set[str] | None) -> list[tuple[str, dict]]:
@@ -366,21 +400,40 @@ def _priority(job: tuple[Path, str, dict, str]) -> tuple:
     return (rank, m.group(3) if m else "", job[3])
 
 
-def _size(path: Path) -> int | None:
-    """The file's size in bytes, or None when there is no such file."""
+def _stat(path: Path) -> os.stat_result | None:
+    """The file's stat, or None when there is no such file."""
     try:
-        return path.stat().st_size
+        return path.stat()
     except FileNotFoundError:
         return None
 
 
-def _empty_and_recent(path: Path, size: int, m: dict, since: datetime) -> bool:
-    """A saved history with no points, for a market that ended after since,
-    so the Data API may still serve its points."""
-    if size >= EMPTY_FILE_BYTES:
-        return False
-    end = _time(m.get("closedTime")) or _time(m.get("endDate"))
-    return end is not None and end >= since and not read_json(path)["history"]
+def _saved_before(st: os.stat_result, closed: datetime | None) -> bool:
+    """The file was written before its market closed."""
+    return closed is not None and st.st_mtime < closed.timestamp()
+
+
+def _touch(path: Path) -> None:
+    """Mark a file as checked now (its mtime), without changing it."""
+    try:
+        os.utime(path)
+    except OSError as err:
+        log.warning("%s: %s", path, err)
+
+
+def _saved_history(path: Path) -> list | None:
+    """A saved price file's points; None when it cannot be read."""
+    saved = _read_or_none(path)
+    history = saved.get("history") if isinstance(saved, dict) else None
+    return history if isinstance(history, list) else None
+
+
+def _merged(old: list[dict], new: list[dict]) -> list[dict]:
+    """old's points, plus new's at timestamps old lacks. An earlier answer is
+    at least as fine as a later one: the finer points expire first."""
+    points = {p["t"]: p for p in new}
+    points.update((p["t"], p) for p in old)
+    return [points[t] for t in sorted(points)]
 
 
 def archive_prices(
@@ -392,30 +445,49 @@ def archive_prices(
 
     An empty answer is saved, so the file records the attempt, and counts as
     a failure; while the market is recent the next runs ask again, and an
-    answer that is still empty then is not counted again."""
+    answer that is still empty then is not counted again. A file saved before
+    its market closed is asked again once it has closed, and the new points
+    are added to the saved ones; an answer that adds nothing leaves the file
+    as it was (only its mtime moves, so it is not asked again)."""
     since = datetime.now(UTC) - RECHECK
     jobs: list[tuple[Path, str, dict, str]] = []
-    again: set[Path] = set()
+    again: dict[Path, list] = {}  # saved points of each file asked again
+    unreadable = 0
     for slug, m in markets(kinds):
         tokens = json.loads(m.get("clobTokenIds") or "[]")
         if (m.get("sportsMarketType") or "moneyline") != "moneyline":
             tokens = tokens[:1]
+        closed = _time(m.get("closedTime"))
+        end = closed or _time(m.get("endDate"))
         for side, token in enumerate(tokens):
             path = OUT / "prices" / slug / f"{m['id']}_{side}.json.gz"
-            size = _size(path)
-            if size is None:
+            st = _stat(path)
+            if st is None:
                 jobs.append((path, token, m, slug))
-            elif _empty_and_recent(path, size, m, since):
-                jobs.append((path, token, m, slug))
-                again.add(path)
+                continue
+            if end is None or end < since:
+                continue
+            opened = _saved_before(st, closed)
+            if not opened and st.st_size >= EMPTY_FILE_BYTES:
+                continue
+            old = _saved_history(path)
+            if old is None:
+                unreadable += 1
+                old = []
+            elif old and not opened:
+                continue
+            jobs.append((path, token, m, slug))
+            again[path] = old
     jobs.sort(key=_priority)
     log.info(
-        "%d tokens to fetch in %d games (%d saved empty, asked again)",
+        "%d tokens to fetch in %d games (%d saved before close, empty or "
+        "unreadable, asked again)",
         len(jobs),
         len({j[3] for j in jobs}),
         len(again),
     )
-    saved = failed = still_empty = timeless = in_a_row = 0
+    saved = still_empty = timeless = in_a_row = 0
+    failed = unreadable
     for i, (path, token, m, _slug) in enumerate(jobs):
         start = _time(m.get("startDate")) or _time(m.get("createdAt"))
         end = _time(m.get("closedTime")) or _time(m.get("endDate"))
@@ -435,11 +507,17 @@ def archive_prices(
                 return saved, failed, True
             continue
         in_a_row = 0
-        if hist:
+        if path in again:
+            old = again[path]
+            merged = _merged(old, hist)
+            if len(merged) == len(old):
+                still_empty += 1
+                _touch(path)
+                continue
+            hist = merged
             saved += 1
-        elif path in again:
-            still_empty += 1
-            continue
+        elif hist:
+            saved += 1
         else:
             failed += 1
         write_json(
@@ -449,10 +527,11 @@ def archive_prices(
         if i % 500 == 0:
             log.info("prices: %d of %d tokens", i, len(jobs))
     log.info(
-        "prices done: %d saved, %d failed, %d still empty, "
+        "prices done: %d saved, %d failed (%d unreadable), %d unchanged, "
         "%d without a start or end time",
         saved,
         failed,
+        unreadable,
         still_empty,
         timeless,
     )
@@ -470,15 +549,14 @@ def market_trades(session: requests.Session, condition: str) -> list[dict]:
             return rows
 
 
-def _no_trades_and_recent(path: Path, size: int, m: dict, since: datetime) -> bool:
-    """A saved trades file with no rows, for a market that ended after since."""
-    if size >= EMPTY_FILE_BYTES:
-        return False
-    end = _time(m.get("closedTime")) or _time(m.get("endDate"))
-    if end is None or end < since:
-        return False
-    with gzip.open(path, "rt", newline="") as f:
-        return len(f.read().splitlines()) <= 1
+def _trade_count(path: Path) -> int | None:
+    """The number of trades in a saved file; None when it cannot be read."""
+    try:
+        with gzip.open(path, "rt", newline="") as f:
+            return max(len(f.read().splitlines()) - 1, 0)
+    except UNREADABLE as err:
+        log.warning("%s: cannot be read (%s); fetched again", path, err)
+        return None
 
 
 def archive_trades(
@@ -486,19 +564,35 @@ def archive_trades(
 ) -> tuple[int, int, bool]:
     """Every fill (taker side once), newest first as served. Only time, side,
     outcome, price and size are kept: no wallets or names. Returns (saved,
-    failed, stopped early)."""
+    failed, stopped early).
+
+    A file saved before its market closed is asked again once it has closed
+    (within RECHECK), and one with no trades once more by the next day's run
+    (TRADES_RECHECK); the new list replaces the file only when it is at least
+    as long."""
     todo = markets(kinds)
     log.info("%d markets", len(todo))
-    since = datetime.now(UTC) - TRADES_RECHECK
+    now = datetime.now(UTC)
     saved = failed = still_empty = in_a_row = 0
     for i, (slug, m) in enumerate(todo):
         path = OUT / "trades" / slug / f"{m['id']}.csv.gz"
         if not m.get("conditionId"):
             continue
-        size = _size(path)
-        again = size is not None
-        if again and not _no_trades_and_recent(path, size, m, since):
-            continue
+        st = _stat(path)
+        old_rows = None  # the saved file's trades, when it is asked again
+        if st is not None:
+            closed = _time(m.get("closedTime"))
+            end = closed or _time(m.get("endDate"))
+            opened = _saved_before(st, closed) and closed >= now - RECHECK
+            small = st.st_size < EMPTY_FILE_BYTES
+            if not (opened or (small and end and end >= now - TRADES_RECHECK)):
+                continue
+            old_rows = _trade_count(path)
+            if old_rows is None:
+                failed += 1
+                old_rows = 0
+            elif old_rows and not opened:
+                continue
         try:
             rows = market_trades(session, m["conditionId"])
         except Refused:
@@ -513,8 +607,9 @@ def archive_trades(
                 return saved, failed, True
             continue
         in_a_row = 0
-        if again and not rows:
+        if old_rows is not None and (not rows or len(rows) < old_rows):
             still_empty += 1
+            _touch(path)
             continue
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
@@ -527,7 +622,7 @@ def archive_trades(
         if i % 50 == 0:
             log.info("trades: %d of %d markets", i, len(todo))
     log.info(
-        "trades done: %d saved, %d failed, %d still without trades",
+        "trades done: %d saved, %d failed, %d asked again and unchanged",
         saved,
         failed,
         still_empty,
@@ -563,7 +658,7 @@ def main() -> None:
     outcome = None
     try:
         if args.step == "events":
-            find_events(session)
+            outcome = (*find_events(session), False)
         elif args.step == "prices":
             outcome = archive_prices(session, kinds)
         else:

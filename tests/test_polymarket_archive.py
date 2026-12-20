@@ -7,6 +7,7 @@ import gzip
 import importlib.util
 import json
 import logging
+import os
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -446,3 +447,154 @@ def test_an_older_empty_trades_file_is_not_asked_again(pm, monkeypatch, days_ago
     session = StubSession(lambda *a: AssertionError("no network"))
     assert _run(pm, monkeypatch, session, "trades", "--kinds", "all") == 0
     assert session.calls == []
+
+
+# --------------------------------------------------------------------------
+# Files saved while the market was open, and files that cannot be read
+# --------------------------------------------------------------------------
+
+CLOSED = NOW - timedelta(hours=1)
+
+
+def _settled(i: int, kind: str = "totals") -> dict:
+    return _market(i, CLOSED, kind)
+
+
+def _age(path, when: datetime) -> None:
+    os.utime(path, (when.timestamp(), when.timestamp()))
+
+
+def _price_answer(points):
+    def route(method, url, params):
+        data = [{"timestamp": t, "price": 0.5} for t in points]
+        return answer(body=json.dumps({"data": data}).encode())
+
+    return route
+
+
+@pytest.mark.parametrize("saved_at", ["open", "settled"])
+def test_prices_saved_while_open_are_fetched_again_once_settled(
+    pm, monkeypatch, saved_at
+):
+    monkeypatch.setattr(pm, "markets", lambda kinds: [(SLUG, _settled(1))])
+    path = _price_file(pm, 1)
+    old = [{"t": 60, "p": 0.4, "r": 60}]
+    pm.write_json(path, {"market": "1", "token": "t1", "history": old})
+    when = CLOSED - timedelta(hours=2) if saved_at == "open" else NOW
+    _age(path, when)
+    session = StubSession(_price_answer([60, 120]))
+    assert _run(pm, monkeypatch, session, "prices") == 0
+    history = pm.read_json(path)["history"]
+    if saved_at == "open":
+        # The saved point stays; the later one is added.
+        assert [(p["t"], p["p"]) for p in history] == [(60, 0.4), (120, 0.5)]
+    else:
+        assert session.calls == [] and history == old
+
+
+def test_an_empty_refetch_keeps_the_prices_saved_while_open(pm, monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(pm, "markets", lambda kinds: [(SLUG, _settled(1))])
+    path = _price_file(pm, 1)
+    old = [{"t": 60, "p": 0.4, "r": 60}]
+    pm.write_json(path, {"market": "1", "token": "t1", "history": old})
+    _age(path, CLOSED - timedelta(hours=2))
+    session = StubSession(_price_answer([]))
+    assert _run(pm, monkeypatch, session, "prices") == 0
+    assert pm.read_json(path)["history"] == old
+    assert "0 saved, 0 failed (0 unreadable), 1 unchanged" in caplog.text
+    # Asked once: the file is marked as checked after the market closed.
+    calls = len(session.calls)
+    assert _run(pm, monkeypatch, session, "prices") == 0
+    assert len(session.calls) == calls
+
+
+def _write_trades(pa, i: int, rows: list[dict]):
+    path = pa.OUT / "trades" / SLUG / f"{i}.csv.gz"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with gzip.open(path, "wt", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=pa.TRADE_FIELDS)
+        w.writeheader()
+        w.writerows(rows)
+    return path
+
+
+def _trades_answer(n):
+    def route(method, url, params):
+        rows = [{"timestamp": t, "side": "BUY", "price": 0.5} for t in range(n)]
+        return answer(body=json.dumps({"data": rows, "pagination": {}}).encode())
+
+    return route
+
+
+@pytest.mark.parametrize("saved_at", ["open", "settled"])
+def test_trades_saved_while_open_are_fetched_again_once_settled(
+    pm, monkeypatch, saved_at
+):
+    monkeypatch.setattr(pm, "markets", lambda kinds: [(SLUG, _settled(1))])
+    path = _write_trades(pm, 1, [{"timestamp": 0, "side": "BUY", "price": 0.5}])
+    _age(path, CLOSED - timedelta(hours=2) if saved_at == "open" else NOW)
+    session = StubSession(_trades_answer(3))
+    assert _run(pm, monkeypatch, session, "trades", "--kinds", "all") == 0
+    assert len(_trade_rows(pm, 1)) == (3 if saved_at == "open" else 1)
+
+
+@pytest.mark.parametrize("answered", [0, 1])
+def test_a_shorter_trades_answer_keeps_the_saved_file(pm, monkeypatch, answered):
+    monkeypatch.setattr(pm, "markets", lambda kinds: [(SLUG, _settled(1))])
+    rows = [{"timestamp": t, "side": "BUY", "price": 0.5} for t in range(2)]
+    path = _write_trades(pm, 1, rows)
+    _age(path, CLOSED - timedelta(hours=2))
+    session = StubSession(_trades_answer(answered))
+    assert _run(pm, monkeypatch, session, "trades", "--kinds", "all") == 0
+    assert len(_trade_rows(pm, 1)) == 2
+
+
+CUT = gzip.compress(b"timestamp,side,outcome_index,price,size\r\n")[:-6]
+
+
+def test_an_unreadable_trades_file_is_asked_again(pm, monkeypatch):
+    monkeypatch.setattr(pm, "markets", lambda kinds: [(SLUG, _settled(1))])
+    path = pm.OUT / "trades" / SLUG / "1.csv.gz"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(CUT)
+    session = StubSession(_trades_answer(2))
+    # One unreadable file (a failure), one saved.
+    assert _run(pm, monkeypatch, session, "trades", "--kinds", "all") == 0
+    assert len(_trade_rows(pm, 1)) == 2
+
+
+def test_an_unreadable_price_file_is_asked_again(pm, monkeypatch):
+    monkeypatch.setattr(pm, "markets", lambda kinds: [(SLUG, _settled(1))])
+    path = _price_file(pm, 1)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(CUT)
+    session = StubSession(_price_answer([60]))
+    assert _run(pm, monkeypatch, session, "prices") == 0
+    assert [p["t"] for p in pm.read_json(path)["history"]] == [60]
+
+
+def test_an_unreadable_saved_event_is_looked_up_again(pm, monkeypatch, tmp_path):
+    _events_setup(pm, monkeypatch, tmp_path, [], _one_game(1), CODES)
+    day = (NOW - timedelta(days=1)).strftime("%Y-%m-%d")
+    path = pm.OUT / "events" / f"nba-bos-nyk-{day}.json.gz"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(CUT)
+
+    def lookup(method, url, params):
+        event = {"id": "5", "slug": params["slug"], "closed": True}
+        return answer(body=json.dumps([event]).encode())
+
+    saved, failed = pm.find_events(StubSession(lookup))
+    assert failed == 1
+    assert pm.read_json(path)["closed"] is True
+
+
+def test_an_unreadable_event_that_stays_unreadable_exits_1(pm, monkeypatch, tmp_path):
+    _events_setup(pm, monkeypatch, tmp_path, [], _one_game(1), CODES)
+    day = (NOW - timedelta(days=1)).strftime("%Y-%m-%d")
+    path = pm.OUT / "events" / f"nba-bos-nyk-{day}.json.gz"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(CUT)
+    session = StubSession(lambda *a: answer(body=b"[]"))
+    assert _run(pm, monkeypatch, session, "events") == 1

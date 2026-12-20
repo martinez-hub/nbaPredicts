@@ -10,10 +10,12 @@ records are added as one more gzip member through a temporary file and a
 rename, so a run stopped mid-write leaves the season file as it was.
 
 A summary whose win probability is still empty within 30 days of the game
-is not saved (the next run asks again) and counts as a failure; an older
-game is saved as it is. The run exits 1 when a season file cannot be read (it is
-left untouched), or when nothing was saved and something failed, or more
-failed than were saved.
+is not saved, and the next run asks again; an older game is saved as it is.
+Such a game counts as a failure while it is under 3 days old (the feed is
+normally complete by the next morning), then as pending, which does not
+fail the run: some games never get a feed. The run exits 1 when a season
+file cannot be read (it is left untouched), or when nothing was saved and
+something failed, or more failed than were saved.
 """
 
 from __future__ import annotations
@@ -37,6 +39,7 @@ from archive_io import atomic_write_bytes, run_failed  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data_local" / "espn_winprob"
 RETRY_DAYS = 30  # an empty feed this soon after the game is asked for again
+FAIL_DAYS = 3  # and counts as a failure while the game is this recent
 BATCH = 250  # records added to the season file at a time
 
 log = logging.getLogger("espn_winprob_archive")
@@ -65,8 +68,10 @@ def main() -> None:
     games = games[(games["status"] == "final") & (games["season"] >= args.first)]
     client = ESPNClient(cache_dir=None, min_interval=0.25)
     OUT.mkdir(parents=True, exist_ok=True)
-    recent = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=RETRY_DAYS)
-    saved = failed = 0
+    now = pd.Timestamp.now(tz="UTC")
+    recent = now - pd.Timedelta(days=RETRY_DAYS)
+    fresh = now - pd.Timedelta(days=FAIL_DAYS)
+    saved = failed = pending = 0
     unreadable = []
     for season, rows in games.groupby("season"):
         path = OUT / f"{season}.jsonl.gz"
@@ -102,7 +107,10 @@ def main() -> None:
             }
             if not record["winprobability"] and start >= recent:
                 log.warning("%s: no win probability yet; asked again next run", gid)
-                failed += 1
+                if start >= fresh:
+                    failed += 1
+                else:
+                    pending += 1
                 continue
             lines.append(json.dumps(record) + "\n")
             if len(lines) == BATCH:
@@ -117,7 +125,7 @@ def main() -> None:
         log.info("%s: %d saved of %d to fetch", season, season_saved, len(todo))
     if unreadable:
         log.error("season files that cannot be read: %s", ", ".join(unreadable))
-    log.info("done: %d saved, %d failed", saved, failed)
+    log.info("done: %d saved, %d failed, %d pending", saved, failed, pending)
     if unreadable or run_failed(saved, failed):
         sys.exit(1)
 
