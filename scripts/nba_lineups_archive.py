@@ -29,6 +29,9 @@ import requests
 
 from nbapredicts.collect import Store
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from archive_io import atomic_write_text  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data_local" / "nba_lineups"
 URL = "https://stats.nba.com/js/data/leaders/00_daily_lineups_{day}.json"
@@ -75,7 +78,7 @@ def main() -> None:
         saved += 1
         if saved % 50 == 0:
             log.info("%d days saved (at %s)", saved, day)
-    missing_path.write_text(json.dumps(sorted(missing)))
+    atomic_write_text(missing_path, json.dumps(sorted(missing)))
     have = sorted(p.name[:10] for p in OUT.glob("*.json.gz"))
     log.info(
         "saved %d; %d days on disk (%s to %s); %d game days without a file",

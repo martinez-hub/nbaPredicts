@@ -26,6 +26,9 @@ from pathlib import Path
 import pandas as pd
 import requests
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from archive_io import atomic_write_text  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE = ROOT / "data_local" / "sportsdataverse" / "nba_stats_injury_report"
 OUT = ROOT / "data_local" / "injury_pdfs"
@@ -87,7 +90,7 @@ def main() -> None:
         else:
             missing.add(name)
             if got == 0 and i + 1 >= 25:
-                missing_path.write_text(json.dumps(sorted(missing)))
+                atomic_write_text(missing_path, json.dumps(sorted(missing)))
                 log.error(
                     "first %d requests all failed (%d): stopping",
                     i + 1,
@@ -95,11 +98,11 @@ def main() -> None:
                 )
                 sys.exit(2)
         if (i + 1) % 500 == 0:
-            missing_path.write_text(json.dumps(sorted(missing)))
+            atomic_write_text(missing_path, json.dumps(sorted(missing)))
             log.info(
                 "%d of %d: %d saved, %d missing", i + 1, len(todo), got, len(missing)
             )
-    missing_path.write_text(json.dumps(sorted(missing)))
+    atomic_write_text(missing_path, json.dumps(sorted(missing)))
     log.info("saved %d; %d listed versions missing on the CDN", got, len(missing))
 
 

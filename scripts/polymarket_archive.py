@@ -36,6 +36,9 @@ import requests
 
 from nbapredicts.collect import Store
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from archive_io import atomic_write_text, retry_after  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data_local" / "polymarket"
 GAMMA = "https://gamma-api.polymarket.com"
@@ -68,7 +71,7 @@ def request(
         if resp.status_code in (401, 403, 451):
             raise Refused(f"{resp.status_code} from {resp.url}")
         if resp.status_code in (429, 500, 502, 503, 504):
-            wait = float(resp.headers.get("Retry-After") or 10 * (attempt + 1))
+            wait = retry_after(resp, 10 * (attempt + 1))
             log.warning("%s: %d, waiting %.0f s", url, resp.status_code, wait)
             time.sleep(wait)
             continue
@@ -202,7 +205,7 @@ def find_events(session: requests.Session) -> None:
         else:
             missing.append(g["game_id"])
     log.info("%d events on disk; %d games with no event", len(known), len(missing))
-    missing_path.write_text(json.dumps(missing))
+    atomic_write_text(missing_path, json.dumps(missing))
 
 
 def markets(kinds: set[str] | None) -> list[tuple[str, dict]]:

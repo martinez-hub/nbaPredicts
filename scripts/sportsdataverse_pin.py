@@ -18,10 +18,14 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import sys
 import time
 from pathlib import Path
 
 import requests
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from archive_io import atomic_write_text  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data_local" / "sportsdataverse"
@@ -110,7 +114,7 @@ def main() -> None:
             fetched += 1
             time.sleep(0.2)
         manifest_path.parent.mkdir(parents=True, exist_ok=True)
-        manifest_path.write_text(json.dumps(manifest, indent=1, sort_keys=True))
+        atomic_write_text(manifest_path, json.dumps(manifest, indent=1, sort_keys=True))
         log.info(
             "%s: %d files on disk", tag, sum(k.startswith(tag + "/") for k in manifest)
         )
