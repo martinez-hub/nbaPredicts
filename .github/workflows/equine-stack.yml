@@ -8,8 +8,10 @@ name: equine-stack
 #
 # Re-locking and testing build and import EQUINE from unmerged branches of a
 # repository outside this project, so that job gets a read-only token and does
-# not keep it in .git/config. It hands the three pin files to a second job,
-# which holds the write token, runs no uv and no project code, and pushes them.
+# not keep it in .git/config, and it saves no uv cache that the daily job,
+# which holds a write token, would restore. It hands the three pin files to a
+# second job, which holds the write token, runs no uv, checks the files with
+# scripts/check_equine_pin.py from its own checkout, and pushes them.
 on:
   schedule:
     - cron: "47 9 * * *" # before the morning daily run
@@ -39,7 +41,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
-          enable-cache: true
+          enable-cache: false
 
       - name: Resolve the stack tip
         id: tip
@@ -92,17 +94,30 @@ jobs:
 
       - name: Push the new pin
         run: |
+          python3 -c "import tomllib" # the uv.lock check needs Python 3.11+
           for f in pyproject.toml uv.lock equine_stack.json; do
             cp "$RUNNER_TEMP/equine-pin/$f" "$f"
           done
-          # The checker comes from this checkout; only the three files above
+          # pin_files REV DIR: the three pin files as committed at REV.
+          pin_files() {
+            rm -rf "$2" && mkdir -p "$2"
+            for f in pyproject.toml uv.lock equine_stack.json; do
+              git show "$1:$f" > "$2/$f"
+            done
+          }
+          # The checker comes from the checkout; only the three files above
           # come from the artifact.
-          git show HEAD:pyproject.toml > "$RUNNER_TEMP/head-pyproject.toml"
-          python3 scripts/check_equine_pin.py "$RUNNER_TEMP/head-pyproject.toml" pyproject.toml equine_stack.json
+          pin_files HEAD "$RUNNER_TEMP/base"
+          python3 scripts/check_equine_pin.py "$RUNNER_TEMP/base" .
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add pyproject.toml uv.lock equine_stack.json
           sha=$(python3 -c "import json; print(json.load(open('equine_stack.json'))['commit'][:7])")
           git commit -m "deps: follow the EQUINE PR stack to $sha"
           git pull --rebase origin main
+          # The rebase can merge commits that landed on main into these files,
+          # so check the rebased commit against its new parent before pushing.
+          pin_files HEAD^ "$RUNNER_TEMP/base"
+          pin_files HEAD "$RUNNER_TEMP/tip"
+          python3 scripts/check_equine_pin.py "$RUNNER_TEMP/base" "$RUNNER_TEMP/tip"
           git push origin HEAD:main

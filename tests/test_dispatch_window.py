@@ -60,6 +60,33 @@ def test_slots_match_daily_yml():
     assert daily_slots() == [int(s) for s in sourced('echo "$SLOTS"').split()]
 
 
+def loaded_slots(path: Path) -> list[int]:
+    return [
+        int(s) for s in sourced('load_slots "$1"; echo "$SLOTS"', str(path)).split()
+    ]
+
+
+def test_load_slots_reads_the_crons(tmp_path):
+    daily = tmp_path / "daily.yml"
+    daily.write_text(
+        "on:\n"
+        "  schedule:\n"
+        '    - cron: "30 14 * * *" # afternoon\n'
+        '    - cron: "07 09 * * *"\n'
+        '    - cron: "0 */6 * * *" # not a daily slot\n'
+        '    - cron: "0 22 * * *"\n'
+    )
+    assert loaded_slots(daily) == [9 * 60 + 7, 14 * 60 + 30, 22 * 60]
+    assert loaded_slots(DAILY) == daily_slots()
+
+
+def test_load_slots_falls_back_to_the_built_in_list(tmp_path):
+    built_in = daily_slots()
+    assert loaded_slots(tmp_path / "missing.yml") == built_in
+    (tmp_path / "empty.yml").write_text("on:\n  workflow_dispatch:\n")
+    assert loaded_slots(tmp_path / "empty.yml") == built_in
+
+
 @pytest.mark.parametrize(
     ("now", "start"),
     [
