@@ -134,3 +134,15 @@ def test_a_new_repository_is_cloned_into_its_folder(od, monkeypatch):
         "https://github.com/c/three.git",
         str(od.OUT / "github" / "c__three"),
     ]
+
+
+def test_a_disk_error_on_one_source_does_not_stop_the_rest(od, monkeypatch):
+    clone_exists(od)
+    blocker = od.OUT / "huggingface" / "a__one"
+    blocker.parent.mkdir(parents=True)
+    blocker.write_text("")  # a file where the dataset's folder goes
+    git = Git()
+    code, _ = run(od, monkeypatch, hf(), git)
+    assert code == 1
+    assert (od.OUT / "huggingface" / "b__two" / "data.csv").exists()
+    assert git.commands

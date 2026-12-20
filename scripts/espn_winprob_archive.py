@@ -9,9 +9,9 @@ summary is fetched once more, uncached; one file per season, resumable. New
 records are added as one more gzip member through a temporary file and a
 rename, so a run stopped mid-write leaves the season file as it was.
 
-A summary whose win probability is still empty a few days after the game is
-not saved (the next run asks again) and counts as a failure; an older game
-is saved as it is. The run exits 1 when a season file cannot be read (it is
+A summary whose win probability is still empty within 30 days of the game
+is not saved (the next run asks again) and counts as a failure; an older
+game is saved as it is. The run exits 1 when a season file cannot be read (it is
 left untouched), or when nothing was saved and something failed, or more
 failed than were saved.
 """
@@ -36,7 +36,7 @@ from archive_io import atomic_write_bytes, run_failed  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data_local" / "espn_winprob"
-RETRY_DAYS = 3  # an empty feed this soon after the game is asked for again
+RETRY_DAYS = 30  # an empty feed this soon after the game is asked for again
 BATCH = 250  # records added to the season file at a time
 
 log = logging.getLogger("espn_winprob_archive")

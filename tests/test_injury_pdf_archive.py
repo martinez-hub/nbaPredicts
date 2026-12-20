@@ -68,17 +68,52 @@ def test_a_403_is_recorded_missing(ip, monkeypatch):
     assert missing(ip) == [names[1]]
 
 
-def test_failures_in_a_row_stop_the_run_and_are_not_recorded(ip, monkeypatch):
+def test_transient_failures_stop_the_run_and_nothing_is_recorded(ip, monkeypatch):
     names = listed(ip, 40)
 
     def route(method, url, params):
-        return answer(200, PDF) if url.endswith(names[0]) else answer(403)
+        if url.endswith(names[0]):
+            return answer(200, PDF)
+        if any(url.endswith(n) for n in names[1:6]):
+            return answer(403)
+        return answer(503)
 
     code, session = run(ip, monkeypatch, route)
     assert code == 2
-    assert len(session.calls) == 26  # the saved one, then 25 refusals
+    # The saved one, 5 misses (not counted), then 25 transient failures.
+    assert len(session.calls) == 31
     assert missing(ip) == []
     assert [p.name for p in ip.OUT.glob("*.pdf")] == [names[0]]
+
+
+def test_a_block_of_missing_versions_does_not_stop_the_run(ip, monkeypatch):
+    names = listed(ip, 33)
+    gone, busy = names[1:31], names[31]
+
+    def route(method, url, params):
+        if any(url.endswith(n) for n in gone):
+            return answer(403)
+        return answer(503) if url.endswith(busy) else answer(200, PDF)
+
+    code, session = run(ip, monkeypatch, route)
+    assert code == 0  # two saved, one transient failure
+    assert len(session.calls) == 33
+    assert missing(ip) == sorted(gone)
+
+
+def test_a_cached_copy_shows_the_cdn_still_serves_us(ip, monkeypatch):
+    names = listed(ip, 3)
+    ip.CACHED.mkdir()
+    kept = "Injury-Report_2025-01-01_01PM.pdf"
+    (ip.CACHED / kept).write_bytes(PDF)
+
+    def route(method, url, params):
+        return answer(200, PDF) if url.endswith(kept) else answer(403)
+
+    code, session = run(ip, monkeypatch, route)
+    assert code == 0
+    assert missing(ip) == names
+    assert len(session.calls) == 4
 
 
 def test_a_failed_write_leaves_no_partial_pdf(ip, monkeypatch):

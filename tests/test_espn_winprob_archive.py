@@ -102,8 +102,16 @@ def test_a_recent_empty_feed_is_not_saved_and_is_asked_again(wp, monkeypatch):
     assert rec["winprobability"][0]["home"] == 0.6
 
 
+@pytest.mark.parametrize("days_ago", [5, 10, 25])
+def test_an_empty_feed_within_30_days_is_not_saved(wp, monkeypatch, days_ago):
+    table = games([("1", 2027, days_ago)])
+    client = Client({"1": {"winprobability": []}})
+    assert run(wp, monkeypatch, table, client) == 1
+    assert not (wp.OUT / "2027.jsonl.gz").exists()
+
+
 def test_an_old_empty_feed_is_saved(wp, monkeypatch):
-    table = games([("1", 2026, 30)])
+    table = games([("1", 2026, 60)])
     client = Client({"1": {"winprobability": [], "predictor": {"x": 1}}})
     assert run(wp, monkeypatch, table, client) == 0
     (rec,) = records(wp.OUT / "2026.jsonl.gz")

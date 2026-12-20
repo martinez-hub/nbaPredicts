@@ -13,11 +13,12 @@ data: it stays in data_local/.
 The CDN answers a missing file with 403 (or 404), and those versions are
 recorded as missing. 403 is also its refusal, so a 403 counts as "missing"
 only when the CDN still serves a file: a later version in the same run, or,
-for the 403s after the last file saved, a file the archive already has. The
-run stops (exit 2) after 25 failures in a row, without recording them. Any
-other failure (a 5xx, a 429, a page that is not a PDF, no answer) is left
-for the next run. The run exits 1 when failures outnumber the files saved,
-or when something failed and nothing was saved.
+for the 403s after the last file saved, a file the archive already has (in
+its own folder or the daily copies). Any other failure (a 5xx, a 429, a page
+that is not a PDF, no answer) is transient and left for the next run; 25 of
+them with no file saved in between stop the run (exit 2), and the 403s since
+the last file saved are then not recorded. The run exits 1 when failures
+outnumber the files saved, or when something failed and nothing was saved.
 """
 
 from __future__ import annotations
@@ -43,7 +44,7 @@ URL = "https://ak-static.cms.nba.com/referee/injury/{name}"
 SWITCH = pd.Timestamp("2025-12-21")  # 15-minute names from here on
 USER_AGENT = "research-client/1.0"
 PAUSE = 1.0
-STREAK = 25  # failures in a row that stop the run: the CDN is refusing us
+STREAK = 25  # transient failures with no file saved between them: stop
 
 log = logging.getLogger("injury_pdf_archive")
 
@@ -60,7 +61,8 @@ def file_name(ts: pd.Timestamp) -> str | None:
 
 def still_served(session: requests.Session) -> bool:
     """Whether the CDN serves a file this archive already has."""
-    have = sorted(OUT.glob("Injury-Report_*.pdf"))
+    pattern = "Injury-Report_*.pdf"
+    have = sorted([*OUT.glob(pattern), *CACHED.glob(pattern)], key=lambda p: p.name)
     if not have:
         return False
     time.sleep(PAUSE)
@@ -91,8 +93,8 @@ def main() -> None:
     log.info("%d versions listed; %d to fetch", len(names), len(todo))
     session = requests.Session()
     session.headers["User-Agent"] = USER_AGENT
-    got = failed = 0
-    streak: list[str] = []  # names that failed since the last file saved
+    got = failed = transient = 0
+    since_saved: list[str] = []  # 403/404 names since the last file saved
     for i, name in enumerate(todo):
         time.sleep(PAUSE)
         resp = None
@@ -107,30 +109,31 @@ def main() -> None:
         if status == 200 and resp.content[:4] == b"%PDF":
             atomic_write_bytes(OUT / name, resp.content)
             got += 1
-            streak = []
+            since_saved, transient = [], 0
+        elif status in (403, 404):
+            missing.add(name)
+            since_saved.append(name)
         else:
-            if status in (403, 404):
-                missing.add(name)
-            else:
-                failed += 1  # not marked missing: a later run tries again
-                log.warning("%s: %s; tried again next run", name, status)
-            streak.append(name)
-            if len(streak) >= STREAK:
-                atomic_write_text(
-                    missing_path, json.dumps(sorted(missing - set(streak)))
-                )
+            failed += 1  # not marked missing: a later run tries again
+            transient += 1
+            log.warning("%s: %s; tried again next run", name, status)
+            if transient >= STREAK:
+                kept = missing - set(since_saved)
+                atomic_write_text(missing_path, json.dumps(sorted(kept)))
                 log.error(
-                    "%d requests in a row failed (last: %s): stopping",
-                    len(streak),
+                    "%d transient failures since the last file saved (last: %s): "
+                    "stopping",
+                    transient,
                     status,
                 )
                 sys.exit(2)
         if (i + 1) % 500 == 0:
-            atomic_write_text(missing_path, json.dumps(sorted(missing - set(streak))))
+            kept = missing - set(since_saved)
+            atomic_write_text(missing_path, json.dumps(sorted(kept)))
             log.info(
                 "%d of %d: %d saved, %d missing", i + 1, len(todo), got, len(missing)
             )
-    unconfirmed = [n for n in streak if n in missing]
+    unconfirmed = since_saved
     if unconfirmed and not still_served(session):
         log.warning(
             "%d versions answered 403/404 after the last file saved, and a saved "

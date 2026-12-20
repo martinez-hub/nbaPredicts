@@ -14,8 +14,9 @@ stored here: the live logger snapshots it through the day.
 
 A redirect (how the server answers dates before 2023-24) or a 404 means it
 has no file for that day once the day is a week old; such days are recorded
-in missing_days.json. Anything else that is not a JSON object (a redirect or
-404 for a recent day, a 5xx, a CDN block page served with 200) is left for
+in missing_days.json. For a more recent day the file may not be up yet: the
+day is pending, asked again next run, and not a failure. Anything else that
+is not a JSON object (a 5xx, a CDN block page served with 200) is left for
 the next run and counted as a failure; the run exits 1 when failures
 outnumber the days saved, or when something failed and nothing was saved.
 """
@@ -66,7 +67,7 @@ def main() -> None:
     missing = (
         set(json.loads(missing_path.read_text())) if missing_path.exists() else set()
     )
-    saved = failed = 0
+    saved = failed = pending = 0
     for day in days:
         stamp = day.strftime("%Y%m%d")
         path = OUT / f"{day}.json.gz"
@@ -79,9 +80,11 @@ def main() -> None:
             log.warning("%s: %s; tried again next run", day, err)
             failed += 1
             continue
-        old = day <= today - MISSING_AFTER
-        if resp.status_code in (301, 302, 404) and old:
-            missing.add(str(day))
+        if resp.status_code in (301, 302, 404):
+            if day <= today - MISSING_AFTER:
+                missing.add(str(day))
+            else:
+                pending += 1
             continue
         if resp.status_code in (401, 403, 429):
             log.error("stopped: %d on %s", resp.status_code, day)
@@ -106,9 +109,11 @@ def main() -> None:
     atomic_write_text(missing_path, json.dumps(sorted(missing)))
     have = sorted(p.name[:10] for p in OUT.glob("*.json.gz"))
     log.info(
-        "saved %d, %d failed; %d days on disk (%s to %s); %d game days without a file",
+        "saved %d, %d failed, %d pending; %d days on disk (%s to %s); "
+        "%d game days without a file",
         saved,
         failed,
+        pending,
         len(have),
         have[0] if have else "-",
         have[-1] if have else "-",

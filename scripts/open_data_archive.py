@@ -139,7 +139,7 @@ def main() -> None:
     for name, licence in HF_DATASETS.items():
         try:
             ok = hf_dataset(s, name, licence)
-        except (requests.RequestException, ValueError, KeyError) as err:
+        except (requests.RequestException, ValueError, KeyError, OSError) as err:
             log.warning("%s: %s", name, err)
             ok = False
         if not ok:

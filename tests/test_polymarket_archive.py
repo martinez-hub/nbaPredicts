@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import gzip
 import importlib.util
 import json
 import logging
@@ -319,9 +321,9 @@ def test_a_saved_open_event_is_replaced_once_settled(pm, monkeypatch, tmp_path):
     assert pm.read_json(path)["closed"] is True
 
 
-def test_an_open_event_found_by_slug_is_not_saved(pm, monkeypatch, tmp_path):
-    start = pd.Timestamp(NOW - timedelta(days=1)).tz_convert("UTC")
-    games = pd.DataFrame(
+def _one_game(days_ago: float) -> pd.DataFrame:
+    start = pd.Timestamp(NOW - timedelta(days=days_ago)).tz_convert("UTC")
+    return pd.DataFrame(
         {
             "game_id": ["g1"],
             "status": ["final"],
@@ -331,12 +333,116 @@ def test_an_open_event_found_by_slug_is_not_saved(pm, monkeypatch, tmp_path):
             "home_id": ["2"],
         }
     )
-    _events_setup(pm, monkeypatch, tmp_path, [], games, {"1": "bos", "2": "nyk"})
+
+
+CODES = {"1": "bos", "2": "nyk"}
+
+
+def test_an_open_event_found_by_slug_is_saved_then_replaced_once_closed(
+    pm, monkeypatch, tmp_path
+):
+    _events_setup(pm, monkeypatch, tmp_path, [], _one_game(1), CODES)
+    state = {"closed": False}
 
     def lookup(method, url, params):
-        event = {"id": "5", "slug": params["slug"], "closed": False}
+        event = {
+            "id": "5",
+            "slug": params["slug"],
+            "closed": state["closed"],
+            "endDate": _iso(NOW),
+            "markets": [_market(7, NOW, closed=state["closed"])],
+        }
         return answer(body=json.dumps([event]).encode())
 
-    pm.find_events(StubSession(lookup))
-    assert not list((pm.OUT / "events").glob("*.json.gz"))
+    session = StubSession(lookup)
+    pm.find_events(session)
+    (path,) = (pm.OUT / "events").glob("*.json.gz")
+    assert pm.read_json(path)["closed"] is False
+    # Its markets are queued for prices and trades while 1-minute points exist.
+    assert [m["id"] for _, m in pm.markets(None)] == ["7"]
     assert json.loads((pm.OUT / "missing_games.json").read_text()) == []
+    state["closed"] = True
+    pm.find_events(session)
+    assert pm.read_json(path)["closed"] is True
+
+
+def test_an_old_open_event_is_not_looked_up_again(pm, monkeypatch, tmp_path):
+    _events_setup(pm, monkeypatch, tmp_path, [], _one_game(100), CODES)
+    day = (NOW - timedelta(days=100)).strftime("%Y-%m-%d")
+    saved = {"id": "5", "slug": f"nba-nyk-bos-{day}", "closed": False}
+    pm.write_json(pm.OUT / "events" / f"{saved['slug']}.json.gz", saved)
+    pm.find_events(StubSession(lambda *a: AssertionError("no network")))
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        b'{"data": [{"price": 0.5}]}',
+        b"[]",
+        b'{"data": [{"timestamp": "x", "price": 0.5}]}',
+        b'{"data": 5}',
+    ],
+    ids=["KeyError", "AttributeError", "ValueError", "TypeError"],
+)
+def test_a_malformed_price_page_is_a_failure_not_a_crash(pm, monkeypatch, page):
+    todo = [(SLUG, _market(i, NOW)) for i in range(3)]
+    monkeypatch.setattr(pm, "markets", lambda kinds: todo)
+    good = json.dumps({"data": [{"timestamp": 1, "price": 0.5}]}).encode()
+
+    def route(method, url, params):
+        return answer(body=page if params["token_id"] == "t0" else good)
+
+    assert _run(pm, monkeypatch, StubSession(route), "prices") == 0
+    assert not _price_file(pm, 0).exists()
+    assert _price_file(pm, 1).exists() and _price_file(pm, 2).exists()
+
+
+@pytest.mark.parametrize(
+    "page", [b"[]", b'{"data": 5}', b'{"data": [5]}'], ids=["list", "int", "rows"]
+)
+def test_a_malformed_trades_page_is_a_failure_not_a_crash(pm, monkeypatch, page):
+    todo = [(SLUG, _market(i, NOW, "moneyline")) for i in range(3)]
+    monkeypatch.setattr(pm, "markets", lambda kinds: todo)
+
+    def route(method, url, params):
+        if params["condition"] == "0x0":
+            return answer(body=page)
+        return _trades_page(method, url, params)
+
+    assert _run(pm, monkeypatch, StubSession(route), "trades", "--kinds", "all") == 0
+    assert len(list(pm.OUT.rglob("*.csv.gz"))) == 2
+
+
+def _trade_rows(pa, i: int) -> list[dict]:
+    path = pa.OUT / "trades" / SLUG / f"{i}.csv.gz"
+    with gzip.open(path, "rt", newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def test_an_empty_trades_answer_is_asked_again_while_recent(pm, monkeypatch):
+    monkeypatch.setattr(pm, "markets", lambda kinds: [(SLUG, _market(1, NOW))])
+    rows = []
+
+    def route(method, url, params):
+        return answer(body=json.dumps({"data": list(rows), "pagination": {}}).encode())
+
+    session = StubSession(route)
+    assert _run(pm, monkeypatch, session, "trades", "--kinds", "all") == 0
+    assert _trade_rows(pm, 1) == []
+    rows.append({"timestamp": 1, "side": "BUY", "outcome_index": 0, "price": 0.5})
+    assert _run(pm, monkeypatch, session, "trades", "--kinds", "all") == 0
+    assert len(session.calls) == 2
+    assert [r["side"] for r in _trade_rows(pm, 1)] == ["BUY"]
+
+
+@pytest.mark.parametrize("days_ago", [3, 200])
+def test_an_older_empty_trades_file_is_not_asked_again(pm, monkeypatch, days_ago):
+    old = NOW - timedelta(days=days_ago)
+    monkeypatch.setattr(pm, "markets", lambda kinds: [(SLUG, _market(1, old))])
+    path = pm.OUT / "trades" / SLUG / "1.csv.gz"
+    path.parent.mkdir(parents=True)
+    with gzip.open(path, "wt", newline="") as f:
+        csv.DictWriter(f, fieldnames=pm.TRADE_FIELDS).writeheader()
+    session = StubSession(lambda *a: AssertionError("no network"))
+    assert _run(pm, monkeypatch, session, "trades", "--kinds", "all") == 0
+    assert session.calls == []

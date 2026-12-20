@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import logging
 import sys
 from datetime import timedelta
 
@@ -70,8 +71,17 @@ def test_an_html_page_is_not_saved_and_is_asked_again(lu, monkeypatch):
 @pytest.mark.parametrize("status", [301, 302, 404])
 def test_no_file_is_permanent_only_for_an_old_day(lu, monkeypatch, status):
     recent, old = day(1), day(30)
-    assert run(lu, monkeypatch, [recent, old], lambda *a: answer(status)) == 1
+    assert run(lu, monkeypatch, [recent, old], lambda *a: answer(status)) == 0
     assert missing(lu) == [str(old)]
+
+
+def test_no_file_yet_for_a_recent_day_is_pending_not_a_failure(lu, monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    assert run(lu, monkeypatch, [day(1)], lambda *a: answer(404)) == 0
+    assert missing(lu) == []
+    assert "1 pending" in caplog.text
+    assert run(lu, monkeypatch, [day(1)], lambda *a: answer(200, LINEUPS)) == 0
+    assert (lu.OUT / f"{day(1)}.json.gz").exists()
 
 
 def test_no_file_for_an_old_day_alone_is_not_a_failure(lu, monkeypatch):
