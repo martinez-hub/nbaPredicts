@@ -70,8 +70,9 @@ well as on whole games.
 Every feature for a game is computed from games that started before it:
 rolling statistics are shifted one game, Elo is read before the game updates
 it, and player values come from earlier appearances. The one exception is who
-plays, read from the box score for past games and from ESPN's injury report
-for upcoming ones; both are known at tip-off. `tests/test_features.py` checks
+plays: for past games, the roster and that day's last official injury report
+before tip-off (the box score only where no pre-game roster exists), and for
+upcoming games, ESPN's rosters and injury report; all are known at tip-off. `tests/test_features.py` checks
 that rewriting a game and everything after it leaves that game's features
 unchanged.
 
