@@ -1,9 +1,8 @@
 """Predictions, after the fact, for finished games the daily job never saw.
 
-The season can start before the job does (2026-27 began on Oct 20; the job's
-first slate was Oct 27), and a scheduled run can be dropped. For each such
-game this reproduces what the job would have published, with nothing from
-its day or later:
+The season can start before the job does (2026-27 began on Oct 20), and a
+scheduled run can be dropped. For each such game this reproduces what the
+job would have published, with nothing from its day or later:
 
 - the injury history gets each missing day's report, the latest the league's
   CDN has by 6:30 PM ET, the same rule as the archive and the daily job;

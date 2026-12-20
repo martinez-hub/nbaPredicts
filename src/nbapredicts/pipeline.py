@@ -259,7 +259,7 @@ def with_first_line(new: pd.DataFrame, old: pd.DataFrame) -> pd.DataFrame:
     """
     # Whole columns with explicit types: pandas 3 rejects partial copies
     # across dtypes, even empty ones (a slate with no line, or no earlier
-    # pick, failed two daily runs that way).
+    # pick).
     new = new.copy()
     at = pd.Series(np.nan, index=new.index, dtype=object)
     p_home = pd.Series(np.nan, index=new.index, dtype=float)
@@ -385,8 +385,8 @@ def track_record(
             "correct": int(correct[~backfilled].sum()),
         }
     if "tfm_home_pts" in scored:
-        # TimesFM's own split, logged since the page started splitting its
-        # total by the winner pick.
+        # TimesFM's own per-team points beside the published ones (its total
+        # split by the winner pick), on the rows that log both.
         raw = scored.dropna(subset=["tfm_home_pts", "tfm_away_pts"])
         if not raw.empty:
             record["team_pts_mae_tfm"] = float(

@@ -128,7 +128,7 @@ def test_track_record_separates_backfilled_predictions():
             "p_home": [0.7, 0.6, 0.4],
             "pred_home_pts": [112.0, 108.0, 100.0],
             "pred_away_pts": [104.0, 101.0, 101.0],
-            # As read back from the CSV: rows logged before the flag existed are NaN.
+            # As read back from the CSV: rows without the flag are NaN.
             "backfilled": [True, True, np.nan],
         }
     )

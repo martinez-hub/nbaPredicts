@@ -1,17 +1,13 @@
 """The official injury report's history, rebuilt at each run.
 
 Past games' availability comes from each day's last official report
-published by 6:30 PM ET (``injuries.REPORT_CUTOFF``). That history used to
-be committed to the public repo; it is the league's data, so it is now
-rebuilt at each run instead, from sportsdataverse's free parsed copy of
-every version of the report (github.com/sportsdataverse/sportsdataverse-
-data, release ``nba_stats_injury_report``). The copy runs a day or two
-behind, so recent game days it lacks come straight from the league's PDFs.
-
-In a 2023-24..2025-26 backtest the rebuilt history did no worse than the
-committed one (it has every version, so each day's pick sits closer to the
-cutoff): the features-only model gained 0.0003 Brier pooled and the
-published stack was unchanged.
+published by 6:30 PM ET (``injuries.REPORT_CUTOFF``). It is the league's
+data, so it is not stored in the repo but rebuilt at each run from
+sportsdataverse's free parsed copy of every version of the report
+(github.com/sportsdataverse/sportsdataverse-data, release
+``nba_stats_injury_report``). With every version, each day's pick is the
+one closest to the cutoff. The copy runs a day or two behind, so recent
+game days it lacks come straight from the league's PDFs.
 
 A history that covers too few game days stops the run, rather than letting
 it train as if every player had been available.
@@ -40,8 +36,7 @@ FIRST_SEASON = 2019  # the copy starts 2018-12-17
 FIRST_DAY = "2018-12-17"
 # The copy's report_datetime is when each version went up: the file named
 # 05PM prints "as of 05:30 PM" and the CDN's Last-Modified for it is 5:30 PM
-# ET (checked 2019-2026); from 2025-12-21 names carry the minutes. Earlier
-# code stamped hourly files with the hour in their name, 30 minutes early.
+# ET (checked 2019-2026); from 2025-12-21 names carry the minutes.
 COLUMNS = (
     "team",
     "player",
@@ -92,8 +87,8 @@ def injury_history(
     first_day: str = FIRST_DAY,
 ) -> pd.DataFrame:
     """The copy's daily reports, plus recent game days it lacks (fetched with
-    ``fetch_day``; today's is the latest report so far, as the run used to
-    record it); raises if too few game days have a report."""
+    ``fetch_day``; today's is the latest report so far); raises if too few
+    game days have a report."""
     history = daily_reports(release)
     game_days = _game_days(games, now, first_day)
     # The copy stops at its last refresh, so for the last few game days the
