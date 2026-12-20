@@ -1,0 +1,30 @@
+name: tests
+
+# The test suite on every pull request, with a read-only token.
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      TQDM_DISABLE: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          enable-cache: true
+
+      - name: Install
+        run: uv sync --frozen # the dev group (pytest) is included by default
+
+      - name: Test
+        run: uv run --frozen pytest -q

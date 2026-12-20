@@ -18,10 +18,7 @@ on:
         type: boolean
         default: false
 
-permissions:
-  contents: write
-  pages: write
-  id-token: write
+permissions: {}
 
 concurrency:
   group: daily
@@ -31,6 +28,10 @@ jobs:
   update:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    # Runs EQUINE pinned to unmerged upstream branches, so no Pages or OIDC
+    # rights here; pushing the data commit needs contents: write.
+    permissions:
+      contents: write
     env:
       TQDM_DISABLE: "1" # EQUINE's per-epoch progress bars
     steps:
@@ -49,19 +50,52 @@ jobs:
           path: ~/.cache/huggingface
           key: hf-timesfm-2.5-200m-pytorch
 
+      # The injury-history release copy (injury_history.load_release): past
+      # seasons are downloaded once and kept, the last two are downloaded
+      # again when over six hours old. Restoring the last saved copy skips
+      # the past-season downloads. Cache entries are immutable, so each run
+      # saves under its own key and restore-keys picks the newest one.
+      - name: Cache the injury-history release
+        uses: actions/cache@v6
+        with:
+          path: cache.nosync/injury_release
+          key: injury-release-${{ github.run_id }}
+          restore-keys: injury-release-
+
       - name: Run the daily pipeline
         run: uv run --frozen nbapredicts --cache "$RUNNER_TEMP/espn" daily
 
       # The backtest takes several minutes: Monday mornings, on request, or
-      # whenever its output is missing.
+      # whenever its output is missing. It also runs when its output is more
+      # than 6.5 days old, whatever the trigger, because GitHub drops
+      # scheduled slots and dispatched runs carry no schedule. A failure on
+      # that path only warns and restores the committed file, so the day's
+      # data commit still goes ahead.
       - name: Backtest
         env:
           REQUESTED: ${{ inputs.backtest }}
           SCHEDULE: ${{ github.event.schedule }}
         run: |
+          stale=$(python3 -c '
+          import json, sys
+          from datetime import datetime, timezone
+          try:
+              with open(sys.argv[1]) as f:
+                  stamp = json.load(f)["generated_at"]
+              made = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")
+              age = datetime.now(timezone.utc) - made.replace(tzinfo=timezone.utc)
+              print("true" if age.total_seconds() > 6.5 * 86400 else "false")
+          except Exception:
+              print("true")
+          ' site/data/backtest.json)
           if [ "$REQUESTED" = "true" ] || [ ! -f site/data/backtest.json ] ||
              { [ "$SCHEDULE" = "23 10 * * *" ] && [ "$(date -u +%u)" = "1" ]; }; then
             uv run --frozen nbapredicts --cache "$RUNNER_TEMP/espn" backtest
+          elif [ "$stale" = "true" ]; then
+            if ! uv run --frozen nbapredicts --cache "$RUNNER_TEMP/espn" backtest; then
+              git checkout -- site/data/backtest.json
+              echo "::warning::the weekly backtest failed; site/data/backtest.json left as committed"
+            fi
           else
             echo "skipping the backtest today"
           fi
@@ -94,6 +128,9 @@ jobs:
   deploy:
     needs: update
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

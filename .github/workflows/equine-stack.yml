@@ -5,14 +5,18 @@ name: equine-stack
 # mit-ll-responsible-ai/equine.
 # When it has moved, re-pin, re-lock and run the tests; push the new pin only
 # if they pass. A failure leaves the previous pin in place and fails the run.
+#
+# Re-locking and testing build and import EQUINE from unmerged branches of a
+# repository outside this project, so that job gets a read-only token and does
+# not keep it in .git/config. It hands the three pin files to a second job,
+# which holds the write token, runs no uv and no project code, and pushes them.
 on:
   schedule:
     - cron: "47 9 * * *" # before the morning daily run
     - cron: "7 20 * * *" # before the afternoon daily run
   workflow_dispatch:
 
-permissions:
-  contents: write
+permissions: {}
 
 concurrency:
   group: daily # shared with the daily job, so their pushes never race
@@ -22,11 +26,16 @@ jobs:
   follow-stack:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      moved: ${{ steps.tip.outputs.moved }}
     env:
       TQDM_DISABLE: "1"
-      GITHUB_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: astral-sh/setup-uv@v10.2.0
         with:
@@ -34,6 +43,8 @@ jobs:
 
       - name: Resolve the stack tip
         id: tip
+        env:
+          GITHUB_TOKEN: ${{ github.token }} # read-only; avoids the API rate limit
         run: |
           uv run --frozen python scripts/equine_stack_tip.py --write
           if git diff --quiet -- pyproject.toml equine_stack.json; then
@@ -49,13 +60,49 @@ jobs:
           uv sync --frozen
           uv run --frozen pytest -q
 
-      - name: Push the new pin
+      # Reached only when the tests above passed.
+      - name: Hand the new pin to the push job
         if: steps.tip.outputs.moved == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: equine-pin
+          path: |
+            pyproject.toml
+            uv.lock
+            equine_stack.json
+          if-no-files-found: error
+          retention-days: 1
+
+  push:
+    needs: follow-stack
+    if: needs.follow-stack.outputs.moved == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # The same commit follow-stack checked out, so the three files replace
+      # exactly what it changed.
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: equine-pin
+          path: ${{ runner.temp }}/equine-pin
+
+      - name: Push the new pin
         run: |
+          for f in pyproject.toml uv.lock equine_stack.json; do
+            cp "$RUNNER_TEMP/equine-pin/$f" "$f"
+          done
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add pyproject.toml uv.lock equine_stack.json
           sha=$(python3 -c "import json; print(json.load(open('equine_stack.json'))['commit'][:7])")
+          if ! [[ "$sha" =~ ^[0-9a-f]{7}$ ]]; then
+            echo "::error::equine_stack.json has no valid commit SHA"
+            exit 1
+          fi
           git commit -m "deps: follow the EQUINE PR stack to $sha"
           git pull --rebase origin main
           git push origin HEAD:main
