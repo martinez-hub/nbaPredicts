@@ -71,6 +71,8 @@ MODEL_FEATURES = [*FEATURES, *IMPACT_FEATURES]
 WINDOW_DAYS = 3  # upcoming games shown: today and the next two days (ET)
 RESULT_DAYS = 7  # finished games listed under recent results
 STALE_HOURS = 8  # a game still "scheduled" this long after its start is stale
+NO_LINE_RECHECK = pd.Timedelta(days=7)  # a game found without a line, asked again
+NO_LINE_MAX = 100  # earlier seasons' games without a line asked per run
 
 
 def season_label(season: int) -> str:
@@ -90,19 +92,23 @@ def select_upcoming(games: pd.DataFrame, now: pd.Timestamp) -> pd.DataFrame:
 
 
 def load_teams(
-    client: ESPNClient, path: Path, games: pd.DataFrame | None = None
+    client: ESPNClient,
+    path: Path,
+    games: pd.DataFrame | None = None,
+    season: int | None = None,
 ) -> dict[str, dict[str, Any]]:
     """ESPN's teams, cached in ``path``.
 
-    The cache is refetched when ``games`` name a team it lacks (a new or
-    renumbered franchise would otherwise get no roster and no injury-report
-    matches). Teams ESPN no longer lists stay in the file.
+    The cache is refetched when ``games`` (``season``'s only, when given)
+    name a team it lacks: a new or renumbered franchise would otherwise get
+    no roster and no injury-report matches. Missing ids are ignored. Teams
+    ESPN no longer lists stay in the file.
     """
-    ids = (
-        set()
-        if games is None or games.empty
-        else {*games["home_id"], *games["away_id"]}
-    )
+    ids: set[str] = set()
+    if games is not None and not games.empty:
+        if season is not None:
+            games = games[games["season"] == season]
+        ids = set(pd.concat([games["home_id"], games["away_id"]]).dropna())
     cached: dict[str, dict[str, Any]] = {}
     if path.exists():
         cached = json.loads(path.read_text())
@@ -130,30 +136,35 @@ def load_teams(
     return teams
 
 
-def roster_sources(espn: pd.DataFrame, rosters: pd.DataFrame) -> dict[str, str]:
+def roster_sources(failed: list[str], rosters: pd.DataFrame) -> dict[str, str]:
     """Where each team's roster came from: ``espn`` (its current roster) or
-    ``box_score`` (its recent appearances, when ESPN's request failed).
+    ``box_score`` (its recent appearances, for a team in ``failed``, whose
+    ESPN request failed; see ``current_rosters``, which also leaves out a
+    player who joined the team after his latest game).
 
     Teams with no roster rows at all are absent.
     """
-    listed = set(espn["team_id"]) if "team_id" in espn else set()
+    fell_back = set(failed)
     return {
-        tid: "espn" if tid in listed else "box_score"
+        tid: "box_score" if tid in fell_back else "espn"
         for tid in rosters["team_id"].unique()
     }
 
 
-def stale_games(games: pd.DataFrame, now: pd.Timestamp) -> list[str]:
-    """Games still "scheduled" more than ``STALE_HOURS`` after their start.
+def stale_games(games: pd.DataFrame, now: pd.Timestamp, season: int) -> list[str]:
+    """``season``'s games still "scheduled" more than ``STALE_HOURS`` after
+    their start.
 
     ESPN can answer a schedule request with status 200 and no events, and the
     store keeps the old rows, so a finished game stays "scheduled" with no
-    error raised.
+    error raised. Only ``season``'s schedule is collected again, so an older
+    season's leftover is not reported.
     """
     if games.empty:
         return []
     late = games["start"] < now - pd.Timedelta(hours=STALE_HOURS)
-    return sorted(games.loc[(games["status"] == "scheduled") & late, "game_id"])
+    mask = (games["status"] == "scheduled") & late & (games["season"] == season)
+    return sorted(games.loc[mask, "game_id"])
 
 
 def _warn(message: str) -> None:
@@ -208,16 +219,74 @@ def fetch_market(client: ESPNClient, upcoming: pd.DataFrame) -> dict[str, dict]:
     return lines
 
 
+class _NoteFailures:
+    """Passes odds requests on to ``client`` and notes the game ids whose
+    request raised: ``fetch_odds`` returns no row both for those and for a
+    game with no line."""
+
+    def __init__(self, client: ESPNClient) -> None:
+        self.client = client
+        self.failed: set[str] = set()
+
+    def get_url(self, url: str, **params: Any) -> dict[str, Any]:
+        try:
+            return self.client.get_url(url, **params)
+        except ESPNError:
+            self.failed.add(url.split("/events/")[1].split("/")[0])
+            raise
+
+
 def update_season_odds(
-    store: Store, client: ESPNClient, games: pd.DataFrame, season: int
+    store: Store,
+    client: ESPNClient,
+    games: pd.DataFrame,
+    season: int,
+    now: pd.Timestamp,
 ) -> int:
-    """``update_odds`` for ``season``'s games only.
+    """``update_odds`` for the finals worth asking about on this run.
 
     ESPN has no line for some finished games, and those never get an odds
-    row, so with every season's games each run would request all of them
-    again.
+    row. A game asked and found without one is noted in the ``odds_no_line``
+    table and asked again only after ``NO_LINE_RECHECK``. Asked each run:
+    ``season``'s finals of the last three days (their close can still
+    change), ``season``'s other finals without a line and not checked
+    lately, and at most ``NO_LINE_MAX`` such finals of earlier seasons,
+    newest first. A game with a line gets the row ``update_odds`` gives it
+    when called with every season's games. A request that fails is not
+    noted, so the game is asked again on the next run.
     """
-    return update_odds(store, client, games[games["season"] == season])
+    odds = store.load("odds")
+    have = set(odds["game_id"]) if not odds.empty else set()
+    checked = store.load("odds_no_line")
+    lately = set()
+    if not checked.empty:
+        at = pd.to_datetime(checked["checked_at"], utc=True)
+        lately = set(checked.loc[at > now - NO_LINE_RECHECK, "game_id"])
+    finals = games[games["status"] == "final"]
+    this = finals[finals["season"] == season]
+    recent = this[this["start"] >= this["start"].max() - pd.Timedelta(days=3)]
+    gaps = finals[~finals["game_id"].isin(have | lately)]
+    earlier = gaps[gaps["season"] < season].sort_values("start", ascending=False)
+    ask = pd.concat(
+        [recent, gaps[gaps["season"] == season], earlier.head(NO_LINE_MAX)]
+    ).drop_duplicates("game_id")
+    if ask.empty:
+        return 0
+    # update_odds asks for every game in ``ask``: each lacks a line or is
+    # within three days of the newest final in it.
+    noting = _NoteFailures(client)
+    n = update_odds(store, noting, ask)
+    found = store.load("odds")
+    answered = ask[~ask["game_id"].isin(noting.failed)]
+    found_ids = set(found["game_id"]) if not found.empty else set()
+    no_line = answered.loc[~answered["game_id"].isin(found_ids), ["game_id", "season"]]
+    if not no_line.empty:
+        no_line = no_line.assign(checked_at=now.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        if not checked.empty:
+            keep = checked[~checked["game_id"].isin(no_line["game_id"])]
+            no_line = pd.concat([keep, no_line], ignore_index=True)
+        store.save("odds_no_line", no_line.sort_values("game_id"))
+    return n
 
 
 def update_odds(store: Store, client: ESPNClient, games: pd.DataFrame) -> int:
@@ -461,9 +530,14 @@ def track_record(
         # Only each game's last run before tip-off. A player an earlier run
         # listed and the last one left out may still have a row in the log;
         # that projection did not stand at tip-off.
+        # A row without a stamp beside stamped rows counts as an earlier run;
+        # a game none of whose rows has a stamp keeps them all.
         if "predicted_at" in player_preds:
-            last = player_preds.groupby("game_id")["predicted_at"].transform("max")
-            player_preds = player_preds[player_preds["predicted_at"] == last]
+            stamp = pd.to_datetime(
+                player_preds["predicted_at"], utc=True, errors="coerce"
+            )
+            last = stamp.groupby(player_preds["game_id"]).transform("max")
+            player_preds = player_preds[(stamp == last) | last.isna()]
         player_preds = player_preds.drop_duplicates(
             ["game_id", "athlete_id"], keep="last"
         )
@@ -523,9 +597,10 @@ def daily(
     games = store.load("games")
     if collect:
         log.info(
-            "odds: %d games updated", update_season_odds(store, client, games, season)
+            "odds: %d games asked",
+            update_season_odds(store, client, games, season, now),
         )
-    stale = stale_games(games, now)
+    stale = stale_games(games, now, season)
     if stale:
         _warn(
             f"{len(stale)} games still scheduled more than {STALE_HOURS} h after "
@@ -540,16 +615,17 @@ def daily(
                 store, games, player_box, lambda gid: fetch_plays(client, gid), now
             ),
         )
-    teams = load_teams(client, store.data_dir / "teams.json", games)
+    teams = load_teams(client, store.data_dir / "teams.json", games, season)
 
     upcoming = select_upcoming(games, now)
     upcoming_ids = upcoming["game_id"].tolist()
     pv = player_values(player_box, games)
     # ESPN's current rosters decide who is on which team (offseason moves
     # count before a player suits up for his new team).
-    espn_rosters = pd.DataFrame(fetch_rosters(client, list(teams)))
-    rosters = current_rosters(pv, espn=espn_rosters, teams=list(teams))
-    sources = roster_sources(espn_rosters, rosters)
+    roster_rows, failed = fetch_rosters(client, list(teams))
+    espn_rosters = pd.DataFrame(roster_rows)
+    rosters = current_rosters(pv, espn=espn_rosters, teams=failed, now=now)
+    sources = roster_sources(failed, rosters)
     short = sorted(
         {*upcoming["home_id"], *upcoming["away_id"]}
         - {t for t, src in sources.items() if src == "espn"}

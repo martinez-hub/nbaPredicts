@@ -333,3 +333,19 @@ def test_a_complete_espn_roster_list_is_used_as_is(league):
     pd.testing.assert_frame_equal(
         current_rosters(pv, espn=espn, teams=teams), current_rosters(pv, espn=espn)
     )
+
+
+def test_a_fallback_roster_leaves_out_players_not_seen_for_three_weeks(league):
+    games, _, player_box = league
+    pv = player_values(player_box, games)
+    espn = _espn_rosters(pv, skip=["0"]).reset_index(drop=True)
+    last = games["start"].max()
+    soon = current_rosters(pv, espn=espn, teams=["0"], now=last + pd.Timedelta(days=1))
+    assert (soon["team_id"] == "0").sum() == 9
+    late = current_rosters(pv, espn=espn, teams=["0"], now=last + pd.Timedelta(days=30))
+    assert (late["team_id"] == "0").sum() == 0
+    # With no ESPN rows at all, only the named teams are filled.
+    alone = current_rosters(
+        pv, espn=pd.DataFrame([]), teams=["0"], now=last + pd.Timedelta(days=1)
+    )
+    assert set(alone["team_id"]) == {"0"} and len(alone) == 9

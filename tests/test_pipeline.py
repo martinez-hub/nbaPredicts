@@ -532,34 +532,68 @@ def _odds_store(path) -> tuple[pd.DataFrame, object]:
     return games, store
 
 
-def test_odds_are_requested_only_for_this_seasons_games(tmp_path):
+NOW = pd.Timestamp("2026-12-20T12:00Z")
+
+
+def test_odds_fill_earlier_gaps_and_skip_games_checked_without_a_line(tmp_path):
     from nbapredicts.pipeline import update_season_odds
 
     games, store = _odds_store(tmp_path)
-    client = _OddsClient({"c", "d"})
-    update_season_odds(store, client, games, 2027)
-    assert sorted(client.asked) == ["c", "d"]
+    first = _OddsClient({"d"})  # c has no line yet either
+    update_season_odds(store, first, games, 2027, NOW)
+    assert sorted(first.asked) == ["a", "c", "d"]
+    # Six hours on: only the latest final, for its close.
+    again = _OddsClient({"d"})
+    update_season_odds(store, again, games, 2027, NOW + pd.Timedelta(hours=6))
+    assert again.asked == ["d"]
+    # A week on, the games found without a line are asked again.
+    later = _OddsClient({"c", "d"})
+    update_season_odds(store, later, games, 2027, NOW + pd.Timedelta(days=8))
+    assert sorted(later.asked) == ["a", "c", "d"]
     assert sorted(store.load("odds")["game_id"]) == ["b", "c", "d"]
 
 
-def test_odds_for_this_season_save_what_every_season_saves(tmp_path):
+def test_odds_for_games_with_a_line_match_the_every_season_update(tmp_path):
     from nbapredicts.pipeline import update_odds, update_season_odds
 
+    lines = {"a", "c", "d"}  # the earlier season's gap has a line now
     games, one = _odds_store(tmp_path / "one")
-    update_season_odds(one, _OddsClient({"c", "d"}), games, 2027)
+    update_season_odds(one, _OddsClient(lines), games, 2027, NOW)
     _, every = _odds_store(tmp_path / "every")
-    update_odds(every, _OddsClient({"c", "d"}), games)
+    update_odds(every, _OddsClient(lines), games)
     pd.testing.assert_frame_equal(one.load("odds"), every.load("odds"))
+
+
+def test_earlier_season_gaps_are_asked_a_few_per_run(tmp_path, monkeypatch):
+    from nbapredicts import pipeline
+
+    monkeypatch.setattr(pipeline, "NO_LINE_MAX", 2)
+    games, store = _odds_store(tmp_path)
+    more = games[games["game_id"] == "a"].copy()
+    more = pd.concat([more] * 3, ignore_index=True)
+    more["game_id"] = ["f", "g", "h"]
+    more["start"] += pd.to_timedelta([1, 2, 3], unit="D")
+    games = pd.concat([games, more], ignore_index=True)
+    first = _OddsClient({"d"})
+    pipeline.update_season_odds(store, first, games, 2027, NOW)
+    assert sorted(first.asked) == ["c", "d", "g", "h"]  # the two newest gaps
+    again = _OddsClient({"d"})
+    pipeline.update_season_odds(store, again, games, 2027, NOW + pd.Timedelta(hours=6))
+    assert sorted(again.asked) == ["a", "d", "f"]
 
 
 def test_odds_for_a_season_with_no_finals_yet(tmp_path):
     from nbapredicts.pipeline import update_season_odds
 
     games, store = _odds_store(tmp_path)
-    client = _OddsClient(set())
     games.loc[games["season"] == 2027, "status"] = "scheduled"
-    assert update_season_odds(store, client, games, 2027) == 0
-    assert client.asked == []
+    client = _OddsClient(set())
+    assert update_season_odds(store, client, games, 2027, NOW) == 1
+    assert client.asked == ["a"]
+    again = _OddsClient(set())
+    later = NOW + pd.Timedelta(hours=6)
+    assert update_season_odds(store, again, games, 2027, later) == 0
+    assert again.asked == []
 
 
 def test_games_still_scheduled_long_after_their_start_are_flagged():
@@ -574,21 +608,38 @@ def test_games_still_scheduled_long_after_their_start_are_flagged():
             "2026-12-20T23:00Z",  # tonight
         ]
     )
+    games["season"] = 2027
     games.loc[games["game_id"] == "0", "status"] = "final"
-    assert stale_games(games, now) == ["1"]
-    assert stale_games(games[games["game_id"] != "1"], now) == []
+    assert stale_games(games, now, 2027) == ["1"]
+    assert stale_games(games[games["game_id"] != "1"], now, 2027) == []
+    # An earlier season's leftover cannot be refreshed by the current-season
+    # collection, so it is not flagged.
+    games.loc[games["game_id"] == "1", "season"] = 2026
+    assert stale_games(games, now, 2027) == []
 
 
 def test_roster_sources_name_where_each_teams_roster_came_from():
     from nbapredicts.pipeline import roster_sources
 
-    espn = pd.DataFrame({"team_id": ["1", "1"], "athlete_id": ["a", "b"]})
     rosters = pd.DataFrame({"team_id": ["1", "1", "2"], "athlete_id": ["a", "b", "c"]})
-    assert roster_sources(espn, rosters) == {"1": "espn", "2": "box_score"}
-    assert roster_sources(pd.DataFrame([]), rosters) == {
-        "1": "box_score",
-        "2": "box_score",
-    }
+    assert roster_sources(["2"], rosters) == {"1": "espn", "2": "box_score"}
+    assert roster_sources([], rosters) == {"1": "espn", "2": "espn"}
+
+
+def test_roster_requests_that_fail_are_named():
+    from nbapredicts.espn import ESPNError, fetch_rosters
+
+    class Client:
+        def get(self, path: str, **params) -> dict:
+            if path == "teams/2/roster":
+                raise ESPNError("HTTP 503")
+            if path == "teams/3/roster":
+                return {"athletes": []}  # an answer with nobody on it
+            return {"athletes": [{"id": 7, "displayName": "Al Roe"}]}
+
+    rows, failed = fetch_rosters(Client(), ["1", "2", "3"])
+    assert failed == ["2", "3"]
+    assert rows == [{"team_id": "1", "athlete_id": "7", "name": "Al Roe"}]
 
 
 def test_warnings_print_as_actions_annotations(capsys):
@@ -681,3 +732,73 @@ def test_teams_file_is_kept_when_the_refetch_returns_an_unexpected_body(tmp_path
     file = _teams_file(tmp_path)
     teams = load_teams(Odd([]), file, _team_games([("1", "3")]))
     assert sorted(teams) == ["1", "2"]
+
+
+def test_track_record_keeps_unstamped_games_and_drops_unstamped_leftovers():
+    games, preds = _scored_games()
+    box = _player_box(
+        [("0", "a", 20.0), ("0", "b", 10.0), ("1", "c", 8.0), ("1", "d", 5.0)]
+    )
+    player_preds = _player_preds(
+        [
+            # Game 0: no row has a stamp, so all of them count.
+            ("0", "a", np.nan, 18.0),
+            ("0", "b", np.nan, 4.0),
+            # Game 1: a row without a stamp beside a stamped run counts as
+            # an earlier run and is dropped.
+            ("1", "c", "2026-10-26T22:00:00Z", 11.0),
+            ("1", "d", np.nan, 0.0),
+        ]
+    )
+    record, _ = track_record(
+        preds, player_preds, games, box, 2027, pd.Timestamp("2026-10-27T12:00Z")
+    )
+    assert record["player_n"] == 3
+    assert np.isclose(record["player_mae"]["pts"], (2.0 + 6.0 + 3.0) / 3)
+
+
+def test_teams_ignore_missing_ids_and_other_seasons(tmp_path):
+    from nbapredicts.pipeline import load_teams
+
+    file = _teams_file(tmp_path)
+    client = _TeamsClient(["1", "2", "9"])
+    games = pd.DataFrame(
+        {
+            "home_id": ["1", np.nan, "9"],
+            "away_id": ["2", "2", "1"],
+            "season": [2027, 2027, 2026],
+        }
+    )
+    teams = load_teams(client, file, games, 2027)
+    assert client.calls == 0
+    assert sorted(teams) == ["1", "2"]
+
+
+def test_odds_on_a_store_with_no_lines_yet(tmp_path):
+    from nbapredicts.collect import Store
+    from nbapredicts.pipeline import update_season_odds
+
+    games, _ = _odds_store(tmp_path / "unused")
+    store = Store(tmp_path / "empty")
+    client = _OddsClient(set())
+    assert update_season_odds(store, client, games, 2027, NOW) == 4
+    assert sorted(store.load("odds_no_line")["game_id"]) == ["a", "b", "c", "d"]
+
+
+def test_odds_requests_that_fail_are_not_noted_as_without_a_line(tmp_path):
+    from nbapredicts.espn import ESPNError
+    from nbapredicts.pipeline import update_season_odds
+
+    class Down(_OddsClient):
+        def get_url(self, url: str, **params) -> dict:
+            if "/events/a/" in url:
+                self.asked.append("a")
+                raise ESPNError("HTTP 503")
+            return super().get_url(url, **params)
+
+    games, store = _odds_store(tmp_path)
+    update_season_odds(store, Down({"d"}), games, 2027, NOW)
+    assert sorted(store.load("odds_no_line")["game_id"]) == ["c"]
+    again = _OddsClient({"d"})
+    update_season_odds(store, again, games, 2027, NOW + pd.Timedelta(hours=6))
+    assert sorted(again.asked) == ["a", "d"]

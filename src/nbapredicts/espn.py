@@ -195,14 +195,23 @@ def parse_odds(event: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def fetch_rosters(client: ESPNClient, team_ids: list[str]) -> list[dict[str, Any]]:
-    """Each team's current roster: (team_id, athlete_id, name) rows."""
-    rows = []
+def fetch_rosters(
+    client: ESPNClient, team_ids: list[str]
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Each team's current roster as (team_id, athlete_id, name) rows, and
+    the ids of the teams whose request failed or listed nobody."""
+    rows: list[dict[str, Any]] = []
+    failed: list[str] = []
     for tid in team_ids:
         try:
             athletes = client.get(f"teams/{tid}/roster").get("athletes", [])
         except ESPNError as err:
             log.warning("roster for team %s failed: %s", tid, err)
+            failed.append(str(tid))
+            continue
+        if not athletes:
+            log.warning("roster for team %s lists nobody", tid)
+            failed.append(str(tid))
             continue
         rows += [
             {
@@ -212,4 +221,4 @@ def fetch_rosters(client: ESPNClient, team_ids: list[str]) -> list[dict[str, Any
             }
             for a in athletes
         ]
-    return rows
+    return rows, failed

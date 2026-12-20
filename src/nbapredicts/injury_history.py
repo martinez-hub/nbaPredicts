@@ -164,20 +164,31 @@ def load_release(
             and time.time() - path.stat().st_mtime > max_age_hours * 3600
         )
         if stale:
-            resp = session.get(RELEASE_FILE.format(season=season), timeout=120)
-            if resp.status_code == 404 and season == last_season:
-                continue  # the new season's file is not out yet
-            resp.raise_for_status()
-            # A CDN error page can come with status 200; a parquet file starts
-            # and ends with the magic bytes PAR1.
-            if not (resp.content[:4] == resp.content[-4:] == b"PAR1"):
-                raise RuntimeError(
-                    f"injury report release {season}: the download is not a "
-                    f"parquet file (starts {resp.content[:40]!r})"
+            try:
+                resp = session.get(RELEASE_FILE.format(season=season), timeout=120)
+                if resp.status_code == 404 and season == last_season:
+                    continue  # the new season's file is not out yet
+                resp.raise_for_status()
+                # A CDN error page can come with status 200; a parquet file
+                # starts and ends with the magic bytes PAR1.
+                if not (resp.content[:4] == resp.content[-4:] == b"PAR1"):
+                    raise RuntimeError(
+                        f"injury report release {season}: the download is not "
+                        f"a parquet file (starts {resp.content[:40]!r})"
+                    )
+            except (requests.RequestException, RuntimeError) as err:
+                if not path.exists():
+                    raise
+                from .pipeline import _warn  # pipeline imports this module
+
+                _warn(
+                    f"injury report release {season}: download failed, using "
+                    f"the cached file ({err})"
                 )
-            tmp = path.with_suffix(".tmp")
-            tmp.write_bytes(resp.content)
-            tmp.rename(path)
+            else:
+                tmp = path.with_suffix(".tmp")
+                tmp.write_bytes(resp.content)
+                tmp.rename(path)
         frames.append(pd.read_parquet(path))
     return pd.concat(frames, ignore_index=True)
 

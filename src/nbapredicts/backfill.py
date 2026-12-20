@@ -51,6 +51,8 @@ from .winner import WinnerConfig, fit
 log = logging.getLogger(__name__)
 
 REPORT_URL = "https://ak-static.cms.nba.com/referee/injury/Injury-Report_{stamp}.pdf"
+NOT_THERE = (403, 404)  # the CDN answers a file that does not exist with 403
+MAX_CONNECTION_ERRORS = 3  # in a row: the CDN is unreachable, the day is given up
 
 
 def report_by_cutoff(day: str) -> tuple[str, bytes] | None:
@@ -67,24 +69,31 @@ def report_by_cutoff(day: str) -> tuple[str, bytes] | None:
     session = requests.Session()
     session.headers.update(_HEADERS)
     found: tuple[str, bytes] | None = None
-    tried, failed = 0, []
-    while t >= start and found is None:
+    tried, failed, in_a_row = 0, [], 0
+    while t >= start and found is None and in_a_row < MAX_CONNECTION_ERRORS:
         url = REPORT_URL.format(stamp=t.strftime("%Y-%m-%d_%I_%M%p"))
         tried += 1
         try:
             resp = session.get(url, timeout=30)
+        except requests.RequestException as err:
+            in_a_row += 1
+            failed.append(f"{url}: {err}")
+        else:
+            in_a_row = 0
             if resp.status_code == 200 and resp.content[:4] == b"%PDF":
                 found = url, resp.content
-        except requests.RequestException as err:
-            failed.append(f"{url}: {err}")
+            elif resp.status_code not in NOT_THERE:
+                kind = "not a PDF" if resp.status_code == 200 else "unexpected"
+                failed.append(f"{url}: HTTP {resp.status_code} ({kind})")
         t -= timedelta(minutes=15)
     if failed:
-        # One line per day: during an outage every candidate fails.
+        # One line per day, not one per candidate.
         log.warning(
-            "report for %s: %d of %d requests failed; last %s",
+            "report for %s: %d of %d requests failed%s; last %s",
             day,
             len(failed),
             tried,
+            ", gave up" if in_a_row >= MAX_CONNECTION_ERRORS else "",
             failed[-1],
         )
     return found

@@ -20,6 +20,7 @@ SHORT, LONG = 8, 30  # EWM spans, in games
 ELO_START, ELO_K, ELO_HFA, ELO_CARRY = 1505.0, 20.0, 100.0, 0.75
 ROTATION = 8  # players counted in a team's availability strength
 REPLACEMENT_GMSC = 3.0  # value assumed for a player with no history
+FALLBACK_DAYS = 21  # a box-score fallback roster keeps players seen this recently
 
 RATE_COLS = [
     "off_rtg",
@@ -245,6 +246,7 @@ def current_rosters(
     recent_games: int = 10,
     espn: pd.DataFrame | None = None,
     teams: list[str] | None = None,
+    now: pd.Timestamp | None = None,
 ) -> pd.DataFrame:
     """Each team's current players with their latest value.
 
@@ -254,23 +256,36 @@ def current_rosters(
     belongs to the team of his latest appearance if that was one of the
     team's last ``recent_games`` games.
 
-    With ``espn`` and ``teams``, a team in ``teams`` that ``espn`` has no rows
-    for (its roster request failed) gets its roster by the box-score rule,
-    less any player ``espn`` lists on another team.
+    ``teams`` names teams whose ESPN roster request failed. Each of them that
+    ``espn`` has no rows for gets its roster by the box-score rule, limited
+    to players whose latest game is within ``FALLBACK_DAYS`` of ``now``
+    (default: the newest game in ``pv``) and less any player ``espn`` lists
+    on another team. A player who joined such a team after his latest game
+    is missing from it.
     """
     latest = pv.sort_values("start").groupby("athlete_id").tail(1)
+    roster = None
     if espn is not None and not espn.empty:
         value = latest.set_index("athlete_id")["post_value"]
         roster = espn[["athlete_id", "name", "team_id"]].copy()
         roster["post_value"] = roster["athlete_id"].map(value).fillna(REPLACEMENT_GMSC)
-        missing = set(teams or ()) - set(roster["team_id"])
-        if not missing:
-            return roster
-        box = current_rosters(pv, recent_games)
-        fill = box[
-            box["team_id"].isin(missing) & ~box["athlete_id"].isin(roster["athlete_id"])
-        ]
-        return pd.concat([roster, fill], ignore_index=True)
+    if teams:
+        listed = set() if roster is None else set(roster["team_id"])
+        missing = set(teams) - listed
+        if missing:
+            box = current_rosters(pv, recent_games)
+            seen = box["athlete_id"].map(latest.set_index("athlete_id")["start"])
+            since = (pv["start"].max() if now is None else now) - pd.Timedelta(
+                days=FALLBACK_DAYS
+            )
+            fill = box[box["team_id"].isin(missing) & (seen >= since)]
+            if roster is None:
+                return fill.reset_index(drop=True)
+            fill = fill[~fill["athlete_id"].isin(roster["athlete_id"])]
+            if not fill.empty:
+                return pd.concat([roster, fill], ignore_index=True)
+    if roster is not None:
+        return roster
     team_games_ = pv[["team_id", "game_id", "start"]].drop_duplicates(
         ["team_id", "game_id"]
     )
