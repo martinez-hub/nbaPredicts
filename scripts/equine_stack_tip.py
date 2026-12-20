@@ -37,12 +37,23 @@ def gh(path: str, **params: object) -> object:
     return resp.json()
 
 
+def gh_all(path: str, **params: object) -> list:
+    """Every item of a paginated list endpoint, following pages of 100."""
+    items, page = [], 1
+    while True:
+        batch = gh(path, **params, per_page=100, page=page)
+        items += batch
+        if len(batch) < 100:
+            return items
+        page += 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--write", action="store_true", help="update the pins")
     args = parser.parse_args()
 
-    prs = gh(f"/repos/{REPO}/pulls", state="open", per_page=100)
+    prs = gh_all(f"/repos/{REPO}/pulls", state="open")
     same_repo = [p for p in prs if p["head"]["repo"]["full_name"] == REPO]
     by_base: dict[str, list[dict]] = {}
     for p in same_repo:
@@ -96,6 +107,16 @@ def main() -> int:
         if current.get("commit") == sha and current.get("prs") == prs_in_stack:
             print("pin is already at the tip; nothing to do")
             return 0
+        # A PR that left the stack but is still open was retargeted or cut
+        # off from main: the new tip would silently drop its changes.
+        open_numbers = {p["number"] for p in prs}
+        stacked = set(prs_in_stack)
+        dropped = [
+            n for n in current.get("prs", []) if n in open_numbers and n not in stacked
+        ]
+        if dropped:
+            print(f"::error::the new chain drops open PRs {dropped}; keeping the pin")
+            return 1
 
     if args.write:
         stack_file.write_text(
