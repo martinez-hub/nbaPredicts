@@ -1,8 +1,7 @@
 #!/bin/bash
 # Backup trigger for the daily workflow, run by launchd on the owner's Mac.
 #
-# GitHub's scheduler runs the workflow hours late or not at all (2026-10-28:
-# the first scheduled runs came about six hours after their slots). At each
+# GitHub's scheduler can run the workflow hours late or not at all. At each
 # launchd slot this starts a run unless one is queued, running, or was
 # started since the window opened (GitHub's own slot then fired on time).
 # Runs are idempotent, so a late scheduled run that follows does no harm.
