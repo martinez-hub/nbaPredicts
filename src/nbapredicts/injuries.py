@@ -49,8 +49,7 @@ _GAME_DATE = re.compile(r"\b\d{2}/\d{2}/\d{4}\b")
 # The column header, spaces removed: "Game Date  Game Time  Matchup ..."
 _HEADER = "gamedategametimematchup"
 _SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v"}
-# A plain label, not a browser's: the project does not imitate browsers to get
-# past a site's filters. official.nba.com answered it on 2026-11-14.
+# A plain client label, not a browser's; official.nba.com answers it.
 _HEADERS = {"User-Agent": USER_AGENT}
 
 

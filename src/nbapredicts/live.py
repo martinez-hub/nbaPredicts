@@ -47,7 +47,7 @@ WARN_FREE_BYTES = 10 * 1024**3  # warn below 10 GB, before the logger stops
 LINEUPS = "https://stats.nba.com/js/data/leaders/00_daily_lineups_{day}.json"
 BLUESKY = "https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed"
 # Active reporters, plus shamsbot (an unofficial relay of Shams Charania's
-# posts), which the user chose to include on 2026-11-14.
+# posts).
 BLUESKY_ACCOUNTS = (
     "shamsbot.bsky.social",
     "thesteinline.bsky.social",

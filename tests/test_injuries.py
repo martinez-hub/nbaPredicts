@@ -15,7 +15,7 @@ TEAMS = json.loads((Path(__file__).parents[1] / "data" / "teams.json").read_text
 def test_parses_the_official_report():
     rows = parse_report(FIXTURE.read_bytes(), [t["name"] for t in TEAMS.values()])
     # 28, including "Harris,Tobias": the PDF often omits the space after the
-    # comma, and an earlier parser silently dropped such rows.
+    # comma.
     assert len(rows) == 28
     assert rows["status"].value_counts().to_dict() == {
         "Out": 21,
@@ -35,7 +35,7 @@ def test_parses_the_official_report():
 
 def test_parses_an_older_report_layout():
     # Reports to 2022-23 come out of the PDF top-down (newer ones bottom-up);
-    # reading them reversed put each team's players under the next team.
+    # reading them reversed would put each team's players under the next team.
     old = FIXTURE.with_name("injury_report_2022-10-18_06PM.pdf")
     rows = parse_report(old.read_bytes(), [t["name"] for t in TEAMS.values()])
     team = rows.set_index("player")["team"]

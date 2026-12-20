@@ -5,9 +5,11 @@ before it: rolling statistics are shifted by one game, Elo is read before the
 game updates it, and player values come from earlier appearances only.
 Availability (who suits up) for upcoming games comes from the current rosters
 and injury reports. For past games, ``apply_pregame_availability`` uses the
-roster and that day's official injury report published before tip-off; the
-box score (who actually played, ``team_state``'s value) is the fallback for a
-game without one, and is the one place a game's own data enters its features.
+roster and that day's official injury report published before tip-off
+(everyone counts as available on a day without one). The box score (who
+actually played, ``team_state``'s value) stands in only where there is no
+pre-game roster, a team's first game in the data; that is the one place a
+game's own data enters its features.
 """
 
 from __future__ import annotations
