@@ -179,12 +179,12 @@ def load_release(
             except (requests.RequestException, RuntimeError) as err:
                 if not path.exists():
                     raise
-                from .pipeline import _warn  # pipeline imports this module
-
-                _warn(
+                message = (
                     f"injury report release {season}: download failed, using "
                     f"the cached file ({err})"
                 )
+                log.warning(message)
+                print(f"::warning::{message}", flush=True)
             else:
                 tmp = path.with_suffix(".tmp")
                 tmp.write_bytes(resp.content)
