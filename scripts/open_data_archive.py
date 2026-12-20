@@ -22,8 +22,8 @@ GitHub repositories (shallow clones):
 - dcervone/EPVDemo: one game of STATS tracking from the expected-possession-
   value paper (no licence file; local research only)
 
-Skipped on purpose: a Polymarket order-book capture whose licence states no
-terms, and a 22.6 GB Hugging Face archive that repeats shufinskiy's files.
+Not archived: a Polymarket order-book capture (its licence states no terms)
+and a 22.6 GB Hugging Face archive that repeats shufinskiy's files.
 """
 
 from __future__ import annotations
