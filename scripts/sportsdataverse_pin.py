@@ -2,9 +2,9 @@
 
 sportsdataverse publishes free parquet files of ESPN and NBA-stats data on
 GitHub releases (play-by-play, shots, lineups, possessions, every version of
-the official injury report since 2018-12, ...). The project reorganised its
-repos in 2026, so the files the project relies on are pinned here. They stay
-in data_local/ (NBA and ESPN data, not ours to republish).
+the official injury report since 2018-12, ...). Upstream can move or drop
+release files, so local copies of the files the project relies on are kept
+here. They stay in data_local/ (NBA and ESPN data, not ours to republish).
 
     uv run python scripts/sportsdataverse_pin.py            # every NBA tag
     uv run python scripts/sportsdataverse_pin.py nba_stats_injury_report

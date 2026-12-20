@@ -3,9 +3,9 @@
 Polymarket's prices carry timestamps and are free from 2024-25. Its Data API
 keeps 1-minute points for only about a week (5-minute for about two months),
 so the history is archived while it is served. Files written before
-2026-12-11 came from the CLOB's batch route, which served 1-minute points for
-the whole window; later files have 5-minute points for any part of a window
-older than the 1-minute horizon (each point records its width).
+2026-12-11 have 1-minute points for the whole window; later files have
+5-minute points for any part of a window older than the 1-minute horizon
+(each point records its width).
 
 Research only: nothing here trades. Everything stays in data_local/ (never
 the repo or the site), requests go one at a time with a plain client name,
@@ -108,9 +108,9 @@ EVENTS_PAGE = 100
 def series_events(session: requests.Session) -> list[dict]:
     """Settled game events in Polymarket's NBA series (2025-26 on).
 
-    The endpoint refuses offsets past 2,000 (a 422 since 2026-11-26), so the
-    pages are keyed on startDate instead: each request starts one second
-    before the last startDate seen, and events already seen are dropped.
+    The endpoint refuses offsets past 2,000 (422), so the pages are keyed
+    on startDate: each request starts one second before the last startDate
+    seen, and events already seen are dropped.
     Events are created in bursts that share a startDate, hence the overlap.
     """
     out: list[dict] = []
@@ -232,11 +232,11 @@ def _time(text: str | None) -> datetime | None:
     return pd.Timestamp(text).tz_convert(UTC).to_pydatetime()
 
 
-# The CLOB's price-history routes (GET /prices-history, POST
-# /batch-prices-history) return 410 Gone since 2026-12-11. The Data API's
-# /v2/prices-history replaced them: one token per request, a start/end window
-# of at most 15 days, up to 10,000 points a page. It keeps 1-minute points
-# for about a week and 5-minute points for about two months.
+# Price history comes from the Data API's /v2/prices-history (the CLOB's
+# GET /prices-history and POST /batch-prices-history answer 410 Gone): one
+# token per request, a start/end window of at most 15 days, up to 10,000
+# points a page. It keeps 1-minute points for about a week and 5-minute
+# points for about two months.
 PRICES = f"{DATA}/v2/prices-history"
 FINE, COARSE = 60, 300  # bucket widths in seconds
 FINE_SPAN = timedelta(days=6)  # 8,640 one-minute points: one page
