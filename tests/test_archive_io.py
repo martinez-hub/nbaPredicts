@@ -80,8 +80,18 @@ def test_retry_after_falls_back_to_the_default(aio):
     assert aio.retry_after(answer(429, {"Retry-After": "soon"}), 30) == 30.0
     assert aio.retry_after(answer(429, {"Retry-After": "-5"}), 30) == 30.0
     assert aio.retry_after(answer(429, {"Retry-After": "nan"}), 30) == 30.0
-    # A date already past means "now".
-    assert aio.retry_after(answer(429, {"Retry-After": http_date(-600)}), 30) == 0.0
+    # "Now" (0, or a date already past) would spend the tries at once.
+    assert aio.retry_after(answer(429, {"Retry-After": http_date(-600)}), 30) == 30.0
+    assert aio.retry_after(answer(429, {"Retry-After": "0"}), 30) == 30.0
+
+
+def test_retry_after_is_capped(aio):
+    cap = aio.MAX_WAIT
+    assert cap == 600
+    assert aio.retry_after(answer(429, {"Retry-After": "86400"}), 30) == cap
+    tomorrow = http_date(86400)
+    assert aio.retry_after(answer(503, {"Retry-After": tomorrow}), 30) == cap
+    assert aio.retry_after(answer(503), 5000) == cap
 
 
 class StubSession(requests.Session):

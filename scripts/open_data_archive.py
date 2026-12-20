@@ -53,6 +53,16 @@ REPOS = ("shufinskiy/nba_data", "nsandholtz/nba_replay", "dcervone/EPVDemo")
 log = logging.getLogger("open_data_archive")
 
 
+def read_stamp(path: Path) -> str | None:
+    """The saved revision, or None when there is none or it cannot be read
+    (a cut-off write), so the dataset is downloaded again."""
+    try:
+        return path.read_text().strip() if path.exists() else None
+    except (OSError, ValueError) as err:
+        log.warning("%s: unreadable (%s); downloading again", path, err)
+        return None
+
+
 def hf_dataset(s: requests.Session, name: str, licence: str) -> bool:
     """Bring the local copy to the dataset's current revision; False when it
     could not be (the licence changed)."""
@@ -67,7 +77,7 @@ def hf_dataset(s: requests.Session, name: str, licence: str) -> bool:
     folder = OUT / "huggingface" / name.replace("/", "__")
     revision = info["sha"]
     stamp = folder / ".revision"
-    if stamp.exists() and stamp.read_text().strip() == revision:
+    if read_stamp(stamp) == revision:
         log.info("%s: unchanged", name)
         return True
     for f in files:

@@ -9,6 +9,8 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
+MAX_WAIT = 600.0  # seconds: the longest retry_after asks a caller to wait
+
 
 def atomic_write_bytes(path: Path, data: bytes) -> None:
     """Write data to path so that a reader, or the next run after a kill,
@@ -37,25 +39,25 @@ def retry_after(resp, default: float) -> float:
     """Seconds to wait before retrying, from the response's Retry-After header.
 
     The header is either delta-seconds ("120") or an HTTP-date ("Wed, 21 Oct
-    2026 07:28:00 GMT"); a date already past means retry now (0). A missing,
-    negative or unreadable value gives ``default``.
+    2026 07:28:00 GMT"). A missing or unreadable value, or a wait of zero or
+    less (a date already past), gives ``default``: retrying at once would
+    spend the caller's tries in a burst. Every result is capped at MAX_WAIT,
+    so one answer cannot hold a run past its time limit.
     """
     value = (resp.headers.get("Retry-After") or "").strip()
-    if not value:
-        return float(default)
     try:
         wait = float(value)
     except ValueError:
         try:
             when = parsedate_to_datetime(value)
         except (TypeError, ValueError, IndexError, OverflowError):
-            return float(default)
-        if when.tzinfo is None:  # "-0000": UTC, the zone HTTP-dates use
+            when = None
+        if when is not None and when.tzinfo is None:  # "-0000": UTC
             when = when.replace(tzinfo=UTC)
-        return max(0.0, (when - datetime.now(UTC)).total_seconds())
-    if not math.isfinite(wait) or wait < 0:
-        return float(default)
-    return wait
+        wait = (when - datetime.now(UTC)).total_seconds() if when else 0.0
+    if not math.isfinite(wait) or wait <= 0:
+        wait = float(default)
+    return min(wait, MAX_WAIT)
 
 
 def run_failed(saved: int, failed: int) -> bool:
