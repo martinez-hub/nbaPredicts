@@ -4,6 +4,7 @@ the test's own folder."""
 from __future__ import annotations
 
 import importlib.util
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -13,10 +14,15 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 
 
 def load(name: str):
-    """A fresh copy of scripts/<name>.py."""
+    """A fresh copy of scripts/<name>.py, imported the way it runs: with
+    scripts/ on sys.path, so its imports of other scripts resolve."""
     spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    sys.path.insert(0, str(SCRIPTS))
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.path.remove(str(SCRIPTS))
     return mod
 
 
