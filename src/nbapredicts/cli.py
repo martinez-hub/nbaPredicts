@@ -133,17 +133,11 @@ def main(argv: list[str] | None = None) -> None:
         import pandas as pd
 
         from .backtest import backtest_forecasts, backtest_winner
-        from .features import (
-            apply_pregame_availability,
-            build_features,
-            player_values,
-            pregame_availability,
-            team_state,
-        )
+        from .features import player_values
         from .finetune import finetune_point_head, training_series
         from .forecast import TimesFM, player_frame, team_frame
-        from .impact import apply_impact, monthly_ratings, pregame_impact
-        from .pipeline import MODEL_FEATURES, write_backtest
+        from .injury_history import load_history
+        from .pipeline import MODEL_FEATURES, model_features, write_backtest
 
         games = store.load("games")
         team_box, player_box = store.load("team_box"), store.load("player_box")
@@ -151,20 +145,10 @@ def main(argv: list[str] | None = None) -> None:
         # The last three complete seasons by default (the current one is partial).
         seasons = args.seasons or [int(s) for s in finished[-4:-1]]
         pv = player_values(player_box, games)
-        state = team_state(games, team_box, pv, [])
-        feats = build_features(games, state, [])
         teams = json.loads((root / "data" / "teams.json").read_text())
-        from .injury_history import load_history
-
         reports = load_history(root, games, teams, pd.Timestamp.now(tz="UTC"))
-        team_ids = {t["name"]: tid for tid, t in teams.items()}
-        feats = apply_pregame_availability(
-            feats, pregame_availability(pv, games, reports, team_ids)
-        )
-        ratings = monthly_ratings(player_box, games, store.load("stints"))
-        feats = apply_impact(
-            feats,
-            pregame_impact(pv, player_box, games, reports, team_ids, ratings),
+        state, feats = model_features(
+            games, team_box, player_box, store.load("stints"), pv, reports, teams
         )
         winner = backtest_winner(
             feats, seasons, odds=store.load("odds"), features=MODEL_FEATURES

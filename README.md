@@ -60,11 +60,11 @@ under `data/`, so a daily commit is a small text diff:
 | `data/player_predictions/` | the same for player stat lines |
 | `data/odds/` | one per final game: books, opening/closing win probability and spread, model-site probability |
 
-About 5% of 2012-16 games have a final score but no box score on ESPN; their
-team ratings use the score and that season's median pace, and their player
-rows are skipped. The daily job reads each new game's play-by-play once
-(`nbapredicts.stints`); the player impact ratings are fit on the stints as
-well as on whole games.
+About 13% of the games from 2012-13 to 2017-18 have a final score but no box
+score on ESPN; their team ratings use the score and the median pace of that
+season's earlier games, and their player rows are skipped. The daily job reads
+each new game's play-by-play once (`nbapredicts.stints`); the player impact
+ratings are fit on the stints as well as on whole games.
 
 ## Leakage
 

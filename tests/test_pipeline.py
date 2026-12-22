@@ -5,11 +5,13 @@ import pandas as pd
 
 from nbapredicts.collect import Store
 from nbapredicts.pipeline import (
+    MODEL_FEATURES,
     _clean,
     log_predictions,
     select_upcoming,
     track_record,
 )
+from tests.conftest import make_league
 
 
 def schedule(starts: list[str], status: str = "scheduled") -> pd.DataFrame:
@@ -907,7 +909,7 @@ def test_odds_requests_that_fail_are_not_noted_as_without_a_line(tmp_path):
 
 
 def test_the_public_win_model_block_names_no_library():
-    from nbapredicts.pipeline import MODEL_FEATURES, winner_info
+    from nbapredicts.pipeline import winner_info
     from nbapredicts.winner import WinnerConfig
 
     info = winner_info(WinnerConfig(hidden=(32,), emb_dim=16), 900, 400, 3, 12)
@@ -931,3 +933,119 @@ def test_the_public_win_model_block_names_no_library():
         "trained_on": 400,
         "games_using_line": 3,
     }
+
+
+NO_REPORTS = pd.DataFrame(columns=["team", "player", "status", "day"])
+NO_STINTS = pd.DataFrame()
+
+
+def _teams(games: pd.DataFrame) -> dict[str, dict[str, str]]:
+    return {t: {"name": f"Team {t}"} for t in games["home_id"].unique()}
+
+
+def _model_features(games, team_box, player_box) -> pd.DataFrame:
+    """The win model's inputs for a league's finals, by game."""
+    from nbapredicts.features import player_values
+    from nbapredicts.pipeline import model_features
+
+    _, feats = model_features(
+        games,
+        team_box,
+        player_box,
+        NO_STINTS,
+        player_values(player_box, games),
+        NO_REPORTS,
+        _teams(games),
+    )
+    return feats.set_index("game_id")
+
+
+def test_model_features_with_every_box_score_is_the_plain_chain():
+    from nbapredicts import features as f
+    from nbapredicts import impact as i
+    from nbapredicts.pipeline import model_features
+
+    games, team_box, player_box = make_league(n_days=100)
+    last = games["start"].max()
+    unplayed = games["start"] == last
+    games.loc[unplayed, "status"] = "scheduled"
+    games.loc[unplayed, ["home_pts", "away_pts"]] = np.nan
+    team_box = team_box[~team_box["game_id"].isin(games.loc[unplayed, "game_id"])]
+    player_box = player_box[player_box["game_id"].isin(team_box["game_id"])]
+    upcoming = games[unplayed]
+    pv = f.player_values(player_box, games)
+    rosters = f.current_rosters(pv)
+    injuries = rosters.groupby("team_id").head(1).assign(status="Out", p_play=0.0)
+    ids = {f"Team {t}": t for t in games["home_id"].unique()}
+    tables = (games, team_box, player_box, NO_STINTS, pv, NO_REPORTS, _teams(games))
+
+    pre = f.pregame_availability(pv, games, NO_REPORTS, ids)
+    ratings = i.monthly_ratings(player_box, games)
+    assert not ratings.empty
+    past = i.pregame_impact(pv, player_box, games, NO_REPORTS, ids, ratings)
+    live = i.live_impact(rosters, player_box, games, ratings, injuries, upcoming)
+
+    # Finished games only, as the backfill and the backtest call it.
+    state, feats = model_features(*tables)
+    plain = f.team_state(games, team_box, pv, [])
+    pd.testing.assert_frame_equal(state, plain, check_exact=True)
+    expected = f.apply_pregame_availability(f.build_features(games, plain, []), pre)
+    expected = i.apply_impact(expected, past)
+    pd.testing.assert_frame_equal(feats, expected, check_exact=True)
+
+    # With upcoming games, as the daily job calls it.
+    state, feats = model_features(
+        *tables, upcoming=upcoming, injuries=injuries, rosters=rosters
+    )
+    slate = upcoming["game_id"].tolist()
+    plain = f.team_state(games, team_box, pv, slate, injuries, rosters)
+    pd.testing.assert_frame_equal(state, plain, check_exact=True)
+    expected = f.apply_pregame_availability(f.build_features(games, plain, slate), pre)
+    expected = i.apply_impact(expected, pd.concat([past, live], ignore_index=True))
+    pd.testing.assert_frame_equal(feats, expected, check_exact=True)
+    coming = feats[feats["game_id"].isin(slate)]
+    assert len(coming) == len(slate)
+    assert coming[MODEL_FEATURES].notna().all(axis=None)
+
+
+def test_model_features_count_a_final_without_a_box_score():
+    games, team_box, player_box = make_league(n_days=100)
+    gone = games.sort_values("start").iloc[3 * len(games) // 4]["game_id"]
+    full = _model_features(games, team_box, player_box)
+    feats = _model_features(
+        games,
+        team_box[team_box["game_id"] != gone],
+        player_box[player_box["game_id"] != gone],
+    )
+    record = [
+        "rest_home",
+        "rest_away",
+        "b2b_home",
+        "b2b_away",
+        "win10_diff",
+        "season_win_diff",
+        "season_games_min",
+    ]
+    pd.testing.assert_frame_equal(feats[record], full[record])
+
+
+def test_model_features_fill_a_missing_pace_from_earlier_games():
+    games, team_box, player_box = make_league(n_days=100)
+    ordered = games.sort_values(["start", "game_id"])
+    cut = ordered["start"].iloc[3 * len(games) // 4]
+    gone = ordered.loc[ordered["start"] < cut, "game_id"].iloc[-1]
+    numbers = team_box.columns.difference(
+        ["game_id", "team_id", "opp_id", "is_home", "season", "pts"]
+    )
+    team_box = team_box.astype(dict.fromkeys(numbers, float))
+    team_box.loc[team_box["game_id"] == gone, numbers] = np.nan
+    base = _model_features(games, team_box, player_box)
+
+    # Twenty more shots a side in every game from the cut onward.
+    later = team_box["game_id"].isin(games.loc[games["start"] >= cut, "game_id"])
+    faster = team_box.assign(fga=team_box["fga"] + 20.0 * later)
+    changed = _model_features(games, faster, player_box)
+    upto = ordered.loc[ordered["start"] <= cut, "game_id"]
+    pd.testing.assert_frame_equal(
+        changed.loc[upto, MODEL_FEATURES], base.loc[upto, MODEL_FEATURES]
+    )

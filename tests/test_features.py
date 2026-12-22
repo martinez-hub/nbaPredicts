@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from nbapredicts.features import (
     FEATURES,
     current_rosters,
     elo_ratings,
     player_values,
+    team_games,
     team_state,
 )
 from tests.conftest import league_features
@@ -343,3 +345,85 @@ def test_a_fallback_roster_leaves_out_players_not_seen_for_three_weeks(league):
         pv, espn=pd.DataFrame([]), teams=["0"], now=last + pd.Timedelta(days=1)
     )
     assert set(alone["team_id"]) == {"0"} and len(alone) == 9
+
+
+RECORD = ["rest", "b2b", "win10", "season_win", "season_games"]
+
+
+def _state(games, team_box, player_box, **options):
+    state = team_state(games, team_box, player_values(player_box, games), [], **options)
+    return state.set_index(["game_id", "team_id"]).sort_index()
+
+
+@pytest.mark.parametrize("sides_missing", [1, 2])
+def test_a_final_without_a_box_score_still_counts_for_rest(league, sides_missing):
+    games, team_box, player_box = league
+    gone = games.sort_values("start").iloc[3 * len(games) // 4]
+    rows = team_box.index[team_box["game_id"] == gone["game_id"]][:sides_missing]
+    boxes = team_box.drop(rows)
+    full = _state(games, team_box, player_box)
+    state = _state(games, boxes, player_box, all_finals=True)
+
+    # Every team's rest and record, in every game, as if no box were missing.
+    pd.testing.assert_frame_equal(state[RECORD], full[RECORD])
+    row = state.loc[(gone["game_id"], gone["home_id"])]
+    assert (row["pts"], row["opp_pts"]) == (gone["home_pts"], gone["away_pts"])
+    assert np.isfinite(row["net_rtg"])  # from the score and a typical pace
+    if sides_missing == 2:
+        assert np.isnan(row["efg"])
+
+    # Without the option the game is not there and the next one looks rested.
+    default = _state(games, boxes, player_box)
+    assert (gone["game_id"], gone["home_id"]) not in default.index
+    later = games[games["start"] > gone["start"]].sort_values("start")
+    plays = (later[["home_id", "away_id"]] == gone["home_id"]).any(axis=1)
+    following = (later.loc[plays, "game_id"].iloc[0], gone["home_id"])
+    assert full.loc[following, ["rest", "b2b"]].tolist() == [1, 1]
+    assert default.loc[following, ["rest", "b2b"]].tolist() == [2, 0]
+    assert (
+        default.loc[following, "season_games"]
+        == full.loc[following, "season_games"] - 1
+    )
+
+
+def _without_numbers(team_box, game_ids):
+    """``team_box`` with only the points left in the rows of ``game_ids``."""
+    numbers = team_box.columns.difference(
+        ["game_id", "team_id", "opp_id", "is_home", "season", "pts"]
+    )
+    out = team_box.astype(dict.fromkeys(numbers, float))
+    out.loc[out["game_id"].isin(game_ids), numbers] = np.nan
+    return out
+
+
+def test_a_missing_pace_comes_from_earlier_games(league):
+    games, team_box, _ = league
+    ordered = games.sort_values(["start", "game_id"])
+    second = ordered[ordered["season"] == 2025]
+    # The last-listed game of an evening mid-season, the second season's
+    # first game, and the first game of all.
+    mid = second.groupby("start").tail(1).iloc[20]
+    opener, first = second.iloc[0], ordered.iloc[0]
+    boxes = _without_numbers(
+        team_box, [mid["game_id"], opener["game_id"], first["game_id"]]
+    )
+    tg = team_games(games, boxes, past_pace=True)
+    pace = tg.groupby("game_id")["pace"].first()
+
+    before = second.loc[second["start"] < mid["start"], "game_id"]
+    assert pace[mid["game_id"]] == pace[before.drop(opener.name)].median()
+    last_season = ordered.loc[ordered["season"] == 2024, "game_id"]
+    assert pace[opener["game_id"]] == pace[last_season].median()
+    assert np.isnan(pace[first["game_id"]])
+    # Games with a pace of their own keep it.
+    whole = team_games(games, team_box).groupby("game_id")["pace"].first()
+    kept = pace.index.difference([mid["game_id"], opener["game_id"], first["game_id"]])
+    pd.testing.assert_series_equal(pace[kept], whole[kept])
+
+    # Without the option, the median of the whole season.
+    default = team_games(games, boxes).groupby("game_id")["pace"].first()
+    others = second.loc[
+        ~second["game_id"].isin([mid["game_id"], opener["game_id"]]), "game_id"
+    ]
+    assert default[mid["game_id"]] == whole[others].median()
+    assert default[mid["game_id"]] != pace[mid["game_id"]]

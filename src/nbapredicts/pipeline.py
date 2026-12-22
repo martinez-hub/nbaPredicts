@@ -560,6 +560,53 @@ def track_record(
 # --------------------------------------------------------------------------
 
 
+def model_features(
+    games: pd.DataFrame,
+    team_box: pd.DataFrame,
+    player_box: pd.DataFrame,
+    stints: pd.DataFrame,
+    pv: pd.DataFrame,
+    reports: pd.DataFrame,
+    teams: dict[str, dict[str, Any]],
+    *,
+    upcoming: pd.DataFrame | None = None,
+    injuries: pd.DataFrame | None = None,
+    rosters: pd.DataFrame | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """``team_state`` and the win model's inputs: one row per game, final or in
+    ``upcoming``, with ``MODEL_FEATURES``.
+
+    ``pv`` is ``player_values(player_box, games)`` and ``teams`` is teams.json.
+    A final whose box score is missing still counts toward rest and record, and
+    a missing pace is filled from earlier games only. Finished games get the
+    availability and impact that were knowable before tip-off (roster and that
+    day's official report, from ``reports``). Upcoming ones get theirs from
+    ``rosters`` and ``injuries``, today's.
+    """
+    ids = [] if upcoming is None else upcoming["game_id"].tolist()
+    state = team_state(
+        games,
+        team_box,
+        pv,
+        ids,
+        injuries,
+        rosters,
+        all_finals=True,
+        past_pace=True,
+    )
+    feats = build_features(games, state, ids)
+    team_ids = {t["name"]: tid for tid, t in teams.items()}
+    feats = apply_pregame_availability(
+        feats, pregame_availability(pv, games, reports, team_ids)
+    )
+    ratings = monthly_ratings(player_box, games, stints)
+    impact = pregame_impact(pv, player_box, games, reports, team_ids, ratings)
+    if upcoming is not None:
+        live = live_impact(rosters, player_box, games, ratings, injuries, upcoming)
+        impact = pd.concat([impact, live], ignore_index=True)
+    return state, apply_impact(feats, impact)
+
+
 def winner_info(
     cfg: WinnerConfig,
     trained_on: int,
@@ -660,34 +707,17 @@ def daily(
     market = fetch_market(client, upcoming)
     log.info("%d upcoming games, %d injury entries", len(upcoming_ids), len(injuries))
 
-    state = team_state(games, team_box, pv, upcoming_ids, injuries, rosters)
-    feats = build_features(games, state, upcoming_ids)
-    team_ids = {t["name"]: tid for tid, t in teams.items()}
-    # Past games' availability as it was knowable before tip-off (roster and
-    # that day's official injury report), matching what upcoming games get.
-    feats = apply_pregame_availability(
-        feats, pregame_availability(pv, games, reports, team_ids)
-    )
-
-    # Minutes-weighted player impact: past games as knowable before tip-off,
-    # upcoming games from today's rosters and report.
-    ratings = monthly_ratings(player_box, games, store.load("stints"))
-    feats = apply_impact(
-        feats,
-        pd.concat(
-            [
-                pregame_impact(
-                    pv,
-                    player_box,
-                    games,
-                    reports,
-                    team_ids,
-                    ratings,
-                ),
-                live_impact(rosters, player_box, games, ratings, injuries, upcoming),
-            ],
-            ignore_index=True,
-        ),
+    state, feats = model_features(
+        games,
+        team_box,
+        player_box,
+        store.load("stints"),
+        pv,
+        reports,
+        teams,
+        upcoming=upcoming,
+        injuries=injuries,
+        rosters=rosters,
     )
 
     train = feats[(feats["status"] == "final") & (feats["season"] > FIRST_SEASON)]
