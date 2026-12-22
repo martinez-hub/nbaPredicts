@@ -19,8 +19,10 @@ from __future__ import annotations
 
 import argparse
 import json
+from functools import partial
 from pathlib import Path
 
+import evalkit
 import numpy as np
 import pandas as pd
 from sklearn.linear_model import LogisticRegression
@@ -39,13 +41,7 @@ from nbapredicts.winner import fit
 
 ROOT = Path(__file__).resolve().parents[1]
 RNG = np.random.default_rng(0)
-
-
-def paired(y: np.ndarray, a: np.ndarray, b: np.ndarray, n: int = 2000) -> list[float]:
-    """Mean Brier(a) - Brier(b) and its bootstrap 95% interval."""
-    d = (a - y) ** 2 - (b - y) ** 2
-    boots = d[RNG.integers(0, len(d), (n, len(d)))].mean(axis=1)
-    return [float(d.mean()), *np.percentile(boots, [2.5, 97.5]).tolist()]
+paired = partial(evalkit.paired, rng=RNG, digits=None)
 
 
 def stacked(
@@ -98,7 +94,7 @@ def main() -> None:
         pre = pregame_availability(
             player_values(pb, games),
             games,
-            store.load("injury_reports"),
+            evalkit.injury_reports(store),
             {t["name"]: tid for tid, t in teams.items()},
         )
         feats = apply_pregame_availability(feats, pre)
@@ -146,7 +142,7 @@ def main() -> None:
             )
             row["open_weights"] = op["weights"]
         results.append(row)
-        print(json.dumps(row, default=lambda v: round(v, 5)), flush=True)
+        print(json.dumps(row), flush=True)
 
     out = args.out or ROOT / (
         f"docs/results/market_eval_{args.avail}_from{args.train_from}.json"

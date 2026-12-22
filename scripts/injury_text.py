@@ -39,8 +39,10 @@ import argparse
 import json
 import re
 import time
+from functools import partial
 from pathlib import Path
 
+import evalkit
 import numpy as np
 import pandas as pd
 
@@ -53,6 +55,7 @@ REPO = "LiquidAI/d1-2B"
 REVISION = "10e7671d44e4b37700020b1eed3f594c5f2af0b4"
 BATCH = 64
 RNG = np.random.default_rng(0)
+paired = partial(evalkit.paired, rng=RNG)
 QUESTION = {
     "type": "noul",
     "instructions": (
@@ -104,7 +107,7 @@ def listed_rows(first: int) -> pd.DataFrame:
     roster = pregame_rosters(
         app,
         games,
-        store.load("injury_reports"),
+        evalkit.injury_reports(store),
         {t["name"]: tid for tid, t in teams.items()},
         columns=("proj_min", "post_value"),
         report_columns=("status", "reason"),
@@ -245,21 +248,6 @@ def infer(smoke: bool) -> None:
 # --------------------------------------------------------------------------
 
 
-def paired(y, a, b, n=2000):
-    """Mean Brier(a) - Brier(b) and its bootstrap 95% interval."""
-    d = (a - y) ** 2 - (b - y) ** 2
-    boots = d[RNG.integers(0, len(d), (n, len(d)))].mean(axis=1)
-    return [
-        round(float(d.mean()), 5),
-        *np.round(np.percentile(boots, [2.5, 97.5]), 5).tolist(),
-    ]
-
-
-def logit(p: np.ndarray) -> np.ndarray:
-    p = np.clip(p, 1e-4, 1 - 1e-4)
-    return np.log(p / (1 - p))
-
-
 NUMERIC = ["b2b", "proj_min", "post_value"]
 NO_REASON = (["status", "missed_bucket"], NUMERIC)
 
@@ -294,6 +282,7 @@ def model(cats: list[str], nums: list[str]):
 
 def score() -> None:
     from nbapredicts.backtest import classification_metrics as cm
+    from nbapredicts.stack import market_logit as logit
 
     rows = pd.read_csv(WORK / "rows.csv", keep_default_na=False)
     d1 = pd.read_csv(WORK / "d1.csv", keep_default_na=False)
@@ -448,7 +437,7 @@ def equine() -> None:
     print(json.dumps({"p_play_brier": fit_quality}), flush=True)
 
     store = Store(ROOT / "data")
-    reports = store.load("injury_reports")
+    reports = evalkit.injury_reports(store)
     teams = json.loads((ROOT / "data/teams.json").read_text())
     team_ids = {t["name"]: tid for tid, t in teams.items()}
     keys = reports.assign(

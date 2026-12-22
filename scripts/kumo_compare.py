@@ -27,6 +27,7 @@ import json
 import logging
 from pathlib import Path
 
+import evalkit
 import numpy as np
 import pandas as pd
 
@@ -164,14 +165,9 @@ def export_train(windows: int = 8000) -> None:
     print(json.dumps({"windows": len(pick), "team_windows": int(np.sum(team))}))
 
 
-def paired_abs(y, a, b, n=2000):
+def paired_abs(y, a, b):
     """Mean |a - y| - |b - y| and its bootstrap 95% interval."""
-    d = np.abs(a - y) - np.abs(b - y)
-    boots = d[RNG.integers(0, len(d), (n, len(d)))].mean(axis=1)
-    return [
-        round(float(d.mean()), 4),
-        *np.round(np.percentile(boots, [2.5, 97.5]), 4).tolist(),
-    ]
+    return evalkit.bootstrap(np.abs(a - y) - np.abs(b - y), rng=RNG, digits=4)
 
 
 def summarize(rows: pd.DataFrame, kumo_cols: list[str]) -> dict:

@@ -57,12 +57,18 @@ def released(model, std, ctx, mask, device) -> np.ndarray:
     return forecast(model, z, mask, device) * scale + mean
 
 
-def own_scale(model, ctx, mask, device) -> np.ndarray:
+def zscore(ctx: np.ndarray, mask: np.ndarray):
+    """Each window z-scored over its unmasked points (padding at 0): z, mean, sd."""
     m = mask.astype(bool)
     n = m.sum(axis=1)
     mean = np.where(m, ctx, 0).sum(axis=1) / n
     sd = np.sqrt(np.where(m, (ctx - mean[:, None]) ** 2, 0).sum(axis=1) / n) + 1e-6
     z = np.where(m, (ctx - mean[:, None]) / sd[:, None], 0.0).astype(np.float32)
+    return z, mean, sd
+
+
+def own_scale(model, ctx, mask, device) -> np.ndarray:
+    z, mean, sd = zscore(ctx, mask)
     return forecast(model, z, mask, device) * sd + mean
 
 

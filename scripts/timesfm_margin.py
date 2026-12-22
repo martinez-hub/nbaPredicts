@@ -23,8 +23,10 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+from functools import partial
 from pathlib import Path
 
+import evalkit
 import numpy as np
 import pandas as pd
 
@@ -35,6 +37,7 @@ from nbapredicts.injury_history import load_history
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "docs/results/timesfm_margin"
 RNG = np.random.default_rng(0)
+paired = partial(evalkit.paired, rng=RNG)
 
 
 def forecast(seasons: list[int]) -> None:
@@ -58,22 +61,13 @@ def forecast(seasons: list[int]) -> None:
         print(json.dumps({"season": season, "rows": len(rows)}), flush=True)
 
 
-def paired(y, a, b, n=2000):
-    """Mean Brier(a) - Brier(b) and its bootstrap 95% interval."""
-    d = (a - y) ** 2 - (b - y) ** 2
-    boots = d[RNG.integers(0, len(d), (n, len(d)))].mean(axis=1)
-    return [
-        round(float(d.mean()), 5),
-        *np.round(np.percentile(boots, [2.5, 97.5]), 5).tolist(),
-    ]
-
-
 def features(
     reports: pd.DataFrame | None = None, ratings: pd.DataFrame | None = None
 ) -> pd.DataFrame:
     """Game features as the daily job builds them, with the line and TimesFM.
 
-    ``reports``: the injury report history to use instead of the stored one;
+    ``reports``: the injury report history to use instead of
+    ``injury_history.load_history``'s;
     ``ratings``: player ratings (month, athlete_id, rating) instead of
     ``impact.monthly_ratings``.
     """
