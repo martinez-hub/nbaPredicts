@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
+import torch
 
 from nbapredicts.winner import WinnerConfig, WinnerModel, fit, mirror_rule, mirrored
 from tests.conftest import league_features
@@ -41,6 +44,35 @@ def test_saved_model_round_trips(league, tmp_path):
     np.testing.assert_allclose(
         wm.predict(feats)["p_home"], loaded.predict(feats)["p_home"], rtol=1e-5
     )
+
+
+def gp_head_by_hand(wm, x, normalize):
+    """What the fitted head should give for x: the class probabilities, with
+    the LayerNorm only when ``normalize`` is set, the configured mean-field
+    factor and a ridge penalty of 1."""
+    head = wm.model.model
+    with torch.no_grad():
+        z = torch.nn.functional.linear(head.feature_extractor(x), head.random_matrix)
+        k = head.rff(head.normalize(z) if normalize else z)
+        var = ((k @ head.covariance) * k).sum(dim=1)
+        shrink = torch.sqrt(1 + var * FAST.mean_field_factor).unsqueeze(1)
+        return torch.softmax(head.beta(k) / shrink / wm.model.temperature, dim=1)
+
+
+@pytest.mark.parametrize("saved", [False, True])
+@pytest.mark.parametrize("normalize", [False, True])
+def test_predictions_use_the_gp_head_as_configured(league, tmp_path, normalize, saved):
+    """EquineGP takes no argument for these settings, so an EQUINE version that
+    changes one, or stops reading it, has to fail here."""
+    feats = league_features(*league)
+    wm = fit(feats, replace(FAST, normalize_gp_features=normalize))
+    if saved:
+        wm.save(tmp_path)
+        wm = WinnerModel.load(tmp_path)
+    x = wm._x(feats)
+    expected = gp_head_by_hand(wm, x, normalize)
+    torch.testing.assert_close(wm.model.predict(x).classes, expected)
+    assert float(wm.model.model.rff.feature_scale) == 2.0
 
 
 def test_every_model_feature_reads_from_the_away_side():

@@ -108,6 +108,26 @@ class SNResMLP(torch.nn.Module):
 eq.register_embedding_architecture("nbapredicts.sn_residual_mlp", SNResMLP)
 
 
+class _NoNorm(torch.nn.LayerNorm):
+    """Returns its input. In place of the GP head's LayerNorm it turns the
+    normalization off; the weight and bias it inherits, which nothing reads,
+    keep the head's entries in EQUINE's checkpoint."""
+
+    def forward(self, input: torch.Tensor) -> torch.Tensor:
+        return input
+
+
+def set_gp_head(model: eq.EquineGP, mean_field_factor: float, normalize: bool) -> None:
+    """Give the GP head the two settings EquineGP takes no argument for.
+    EquineGP always applies the head's LayerNorm, so turning it off replaces
+    the module."""
+    head = model.model
+    model.mean_field_factor = head.mean_field_factor = mean_field_factor
+    model.normalize_gp_features = head.normalize_gp_features = normalize
+    if not normalize:
+        head.normalize = _NoNorm(head.normalize.normalized_shape)
+
+
 @dataclass
 class WinnerConfig:
     # Chosen by walk-forward backtest on 2023-24..2025-26. A 64-64 embedding
@@ -204,10 +224,11 @@ class WinnerModel:
         model = eq.load_equine_model(str(directory / "equine_gp.pt"), device="cpu")
         assert isinstance(model, eq.EquineGP)
         meta = json.loads((directory / "winner_meta.json").read_text())
-        mff = meta.get("mean_field_factor", model.model.mean_field_factor)
-        model.mean_field_factor = model.model.mean_field_factor = mff
-        norm = meta.get("normalize_gp_features", True)
-        model.normalize_gp_features = model.model.normalize_gp_features = norm
+        set_gp_head(
+            model,
+            meta.get("mean_field_factor", model.model.mean_field_factor),
+            meta.get("normalize_gp_features", True),
+        )
         return cls(
             model=model,
             mean=np.array(meta["mean"]),
@@ -269,10 +290,7 @@ def fit(
         feature_names=names,
         label_names=LABELS,
     )
-    model.mean_field_factor = config.mean_field_factor
-    model.model.mean_field_factor = config.mean_field_factor
-    model.normalize_gp_features = config.normalize_gp_features
-    model.model.normalize_gp_features = config.normalize_gp_features
+    set_gp_head(model, config.mean_field_factor, config.normalize_gp_features)
     wm = WinnerModel(model, mean, std, np.array([0.0]), features, mirror=config.mirror)
 
     def dataset(df: pd.DataFrame) -> TensorDataset:
