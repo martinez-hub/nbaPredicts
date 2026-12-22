@@ -117,7 +117,7 @@ class _NoNorm(torch.nn.LayerNorm):
         return input
 
 
-def _set_gp_head(model: eq.EquineGP, mean_field_factor: float, normalize: bool) -> None:
+def set_gp_head(model: eq.EquineGP, mean_field_factor: float, normalize: bool) -> None:
     """Give the GP head the two settings EquineGP takes no argument for.
     EquineGP always applies the head's LayerNorm, so turning it off replaces
     the module."""
@@ -224,7 +224,7 @@ class WinnerModel:
         model = eq.load_equine_model(str(directory / "equine_gp.pt"), device="cpu")
         assert isinstance(model, eq.EquineGP)
         meta = json.loads((directory / "winner_meta.json").read_text())
-        _set_gp_head(
+        set_gp_head(
             model,
             meta.get("mean_field_factor", model.model.mean_field_factor),
             meta.get("normalize_gp_features", True),
@@ -290,7 +290,7 @@ def fit(
         feature_names=names,
         label_names=LABELS,
     )
-    _set_gp_head(model, config.mean_field_factor, config.normalize_gp_features)
+    set_gp_head(model, config.mean_field_factor, config.normalize_gp_features)
     wm = WinnerModel(model, mean, std, np.array([0.0]), features, mirror=config.mirror)
 
     def dataset(df: pd.DataFrame) -> TensorDataset:

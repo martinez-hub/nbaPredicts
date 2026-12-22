@@ -46,31 +46,33 @@ def test_saved_model_round_trips(league, tmp_path):
     )
 
 
+def gp_head_by_hand(wm, x, normalize):
+    """What the fitted head should give for x: the class probabilities, with
+    the LayerNorm only when ``normalize`` is set, the configured mean-field
+    factor and a ridge penalty of 1."""
+    head = wm.model.model
+    with torch.no_grad():
+        z = torch.nn.functional.linear(head.feature_extractor(x), head.random_matrix)
+        k = head.rff(head.normalize(z) if normalize else z)
+        var = ((k @ head.covariance) * k).sum(dim=1)
+        shrink = torch.sqrt(1 + var * FAST.mean_field_factor).unsqueeze(1)
+        return torch.softmax(head.beta(k) / shrink / wm.model.temperature, dim=1)
+
+
 @pytest.mark.parametrize("saved", [False, True])
-def test_the_gp_head_reads_the_settings_it_is_given(league, tmp_path, saved):
-    """EquineGP takes neither setting as an argument, so an EQUINE version that
-    stops reading one of them has to fail here."""
+@pytest.mark.parametrize("normalize", [False, True])
+def test_predictions_use_the_gp_head_as_configured(league, tmp_path, normalize, saved):
+    """EquineGP takes no argument for these settings, so an EQUINE version that
+    changes one, or stops reading it, has to fail here."""
     feats = league_features(*league)
-    wm = fit(feats, FAST)
+    wm = fit(feats, replace(FAST, normalize_gp_features=normalize))
     if saved:
         wm.save(tmp_path)
         wm = WinnerModel.load(tmp_path)
-    head, x = wm.model.model, wm._x(feats)
-    with torch.no_grad():
-        unnormalized = head.rff(head.jl(head.feature_extractor(x)))
-        torch.testing.assert_close(wm.model.compute_embeddings(x), unnormalized)
-    p = wm.predict(feats)["p_home"]
-    head.mean_field_factor = 25.0
-    assert not np.allclose(p, wm.predict(feats)["p_home"], atol=1e-4)
-
-
-def test_the_gp_head_can_keep_its_layer_norm(league):
-    feats = league_features(*league)
-    wm = fit(feats, replace(FAST, normalize_gp_features=True))
-    head, x = wm.model.model, wm._x(feats)
-    with torch.no_grad():
-        normalized = head.rff(head.normalize(head.jl(head.feature_extractor(x))))
-        torch.testing.assert_close(wm.model.compute_embeddings(x), normalized)
+    x = wm._x(feats)
+    expected = gp_head_by_hand(wm, x, normalize)
+    torch.testing.assert_close(wm.model.predict(x).classes, expected)
+    assert float(wm.model.model.rff.feature_scale) == 2.0
 
 
 def test_every_model_feature_reads_from_the_away_side():

@@ -60,7 +60,7 @@ import pandas as pd
 import torch
 
 from nbapredicts.winner import MIRROR_PAIRS as SWAP
-from nbapredicts.winner import SNResMLP  # the deployed encoder
+from nbapredicts.winner import SNResMLP, set_gp_head  # the deployed encoder
 
 ROOT = Path(__file__).resolve().parents[1]
 WORK = ROOT / "cache.nosync/repr"
@@ -793,10 +793,7 @@ def train(arm: Arm, cols: list[str], train_df: pd.DataFrame, cfg, seed: int, sid
         num_random_features=cfg.random_features,
         label_names=LABELS,
     )
-    model.mean_field_factor = model.model.mean_field_factor = cfg.mean_field_factor
-    model.normalize_gp_features = model.model.normalize_gp_features = (
-        cfg.normalize_gp_features
-    )
+    set_gp_head(model, cfg.mean_field_factor, cfg.normalize_gp_features)
     opt = torch.optim.Adam(
         [p for p in model.parameters() if p.requires_grad],
         lr=cfg.lr,
