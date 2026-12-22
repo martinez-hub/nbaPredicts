@@ -71,11 +71,64 @@ FEATURES = [
 ]
 
 
-def team_games(games: pd.DataFrame, team_box: pd.DataFrame) -> pd.DataFrame:
-    """One row per (game, team) for final games, with per-game advanced stats."""
+def _score_rows(games: pd.DataFrame, team_box: pd.DataFrame) -> pd.DataFrame:
+    """A ``team_box`` row with only ids and points for each side of a scored
+    final that ``team_box`` lacks."""
+    finals = games[games["status"] == "final"].dropna(subset=["home_pts", "away_pts"])
+    rows = pd.concat(
+        [
+            finals[["game_id", f"{side}_id", f"{opp}_id", f"{side}_pts"]]
+            .set_axis(["game_id", "team_id", "opp_id", "pts"], axis=1)
+            .assign(is_home=side == "home")
+            for side, opp in (("home", "away"), ("away", "home"))
+        ],
+        ignore_index=True,
+    )
+    key = ["game_id", "team_id"]
+    boxed = pd.MultiIndex.from_frame(rows[key]).isin(
+        pd.MultiIndex.from_frame(team_box[key])
+    )
+    return rows[~boxed]
+
+
+def _earlier_median(values: pd.Series, games: pd.DataFrame) -> pd.Series:
+    """For each row, the median of ``values`` over its season's games that
+    started before it, or the previous season's median where there are none
+    (NaN in the first season). ``games`` has each row's season and start."""
+    order = games.sort_values("start", kind="stable")
+    season = order["season"]
+    by_season = values.reindex(order.index).groupby(season)
+    before = by_season.transform(lambda s: s.expanding().median().shift(1))
+    # Rows with the same start all take the first one's value, so none of
+    # them sees another.
+    before = before.mask(order.duplicated(["season", "start"]))
+    before = before.groupby(season).ffill()
+    previous = by_season.median().shift(1).ffill()
+    return before.fillna(season.map(previous)).reindex(values.index)
+
+
+def team_games(
+    games: pd.DataFrame,
+    team_box: pd.DataFrame,
+    *,
+    all_finals: bool = False,
+    past_pace: bool = False,
+) -> pd.DataFrame:
+    """One row per (game, team) for final games, with per-game advanced stats.
+
+    A final with no box score has no rows, unless ``all_finals`` is set: then
+    it has two, with its result and points, and NaN for what only a box score
+    tells. A missing pace is filled with the median of the whole season, later
+    games included; with ``past_pace``, of the season's earlier games
+    (``_earlier_median``).
+    """
     finals = games[games["status"] == "final"][
         ["game_id", "start", "date", "season", "season_type", "neutral"]
     ]
+    if all_finals:
+        team_box = pd.concat(
+            [team_box, _score_rows(games, team_box)], ignore_index=True
+        )
     team_box = team_box.drop(columns=["season"], errors="ignore")
     tb = team_box.merge(finals, on="game_id", how="inner")
     stats = [
@@ -90,10 +143,14 @@ def team_games(games: pd.DataFrame, team_box: pd.DataFrame) -> pd.DataFrame:
 
     poss = tg["fga"] - tg["oreb"] + tg["tov"] + 0.44 * tg["fta"]
     opp_poss = tg["opp_fga"] - tg["opp_oreb"] + tg["opp_tov"] + 0.44 * tg["opp_fta"]
-    # ESPN has the score but no box score for ~5% of 2012-16 games; those get
-    # the season's median pace so the ratings still use the real score.
+    # ESPN has the score but no box-score numbers for 13% of the games from
+    # 2012-13 to 2017-18; a typical pace lets their ratings use the real score.
     avg_poss = (poss + opp_poss) / 2
-    avg_poss = avg_poss.fillna(avg_poss.groupby(tg["season"]).transform("median"))
+    if past_pace:
+        typical = _earlier_median(avg_poss, tg)
+    else:
+        typical = avg_poss.groupby(tg["season"]).transform("median")
+    avg_poss = avg_poss.fillna(typical)
     tg = tg.assign(
         pace=avg_poss,
         off_rtg=100 * tg["pts"] / avg_poss,
@@ -378,15 +435,21 @@ def team_state(
     upcoming_ids: list[str],
     injuries: pd.DataFrame | None = None,
     rosters: pd.DataFrame | None = None,
+    *,
+    all_finals: bool = False,
+    past_pace: bool = False,
 ) -> pd.DataFrame:
     """One row per (game, team), final and upcoming, with pre-game team state.
 
     Final rows also carry that game's own statistics (``pts``, ``off_rtg``...);
     the pre-game columns end in ``_s``/``_l`` or are ``win10``, ``season_win``,
     ``season_games``, ``rest``, ``b2b``, ``avail`` and ``avail_delta``.
+    ``all_finals`` and ``past_pace`` are ``team_games``'s: without the first, a
+    final that has no box score does not count toward the next game's rest or
+    record.
     """
     upcoming = games[games["game_id"].isin(upcoming_ids)]
-    tg = team_games(games, team_box)
+    tg = team_games(games, team_box, all_finals=all_finals, past_pace=past_pace)
 
     future_slots = []
     for g in upcoming.itertuples(index=False):

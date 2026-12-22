@@ -28,13 +28,7 @@ import pandas as pd
 import requests
 
 from .collect import FIRST_SEASON, Store
-from .features import (
-    apply_pregame_availability,
-    build_features,
-    player_values,
-    pregame_availability,
-    team_state,
-)
+from .features import player_values
 from .forecast import (
     TimesFM,
     backtest_team_points,
@@ -42,7 +36,6 @@ from .forecast import (
     split_total,
     team_frame,
 )
-from .impact import apply_impact, monthly_ratings, pregame_impact
 from .injuries import _HEADERS, REPORT_CUTOFF
 from .injury_history import load_history
 from .stack import StackedWinner
@@ -102,7 +95,7 @@ def report_by_cutoff(day: str) -> tuple[str, bytes] | None:
 def backfill(
     root: Path, store: Store, season: int, now: pd.Timestamp
 ) -> dict[str, Any]:
-    from .pipeline import MODEL_FEATURES
+    from .pipeline import MODEL_FEATURES, model_features
 
     games = store.load("games")
     preds = store.load("predictions")
@@ -117,23 +110,14 @@ def backfill(
     team_box, player_box = store.load("team_box"), store.load("player_box")
     injury_reports = load_history(root, games, teams, now)
     odds = store.load("odds")
-    team_ids = {t["name"]: tid for tid, t in teams.items()}
-    pv = player_values(player_box, games)
-    state = team_state(games, team_box, pv, [])
-    feats = build_features(games, state, [])
-    feats = apply_pregame_availability(
-        feats, pregame_availability(pv, games, injury_reports, team_ids)
-    )
-    feats = apply_impact(
-        feats,
-        pregame_impact(
-            pv,
-            player_box,
-            games,
-            injury_reports,
-            team_ids,
-            monthly_ratings(player_box, games, store.load("stints")),
-        ),
+    state, feats = model_features(
+        games,
+        team_box,
+        player_box,
+        store.load("stints"),
+        player_values(player_box, games),
+        injury_reports,
+        teams,
     )
     feats = feats.merge(
         odds[["game_id", "p_close", "p_open", "spread_close"]], on="game_id", how="left"
