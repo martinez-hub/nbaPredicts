@@ -19,6 +19,9 @@ from typing import Any
 import pandas as pd
 import requests
 
+from .archive_io import USER_AGENT
+from .collect import EASTERN
+
 log = logging.getLogger(__name__)
 
 INDEX = "https://official.nba.com/nba-injury-report-{a}-{b}-season/"
@@ -46,9 +49,7 @@ _GAME_DATE = re.compile(r"\b\d{2}/\d{2}/\d{4}\b")
 # The column header, spaces removed: "Game Date  Game Time  Matchup ..."
 _HEADER = "gamedategametimematchup"
 _SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v"}
-# A plain label, not a browser's: the project does not imitate browsers to get
-# past a site's filters. official.nba.com answered it on 2026-11-14.
-_HEADERS = {"User-Agent": "research-client/1.0"}
+_HEADERS = {"User-Agent": USER_AGENT}
 
 
 def normalize_name(name: str) -> str:
@@ -68,13 +69,10 @@ def latest_report_url(season: int, now: pd.Timestamp) -> str | None:
     url = INDEX.format(a=season - 1, b=str(season)[-2:])
     resp = requests.get(url, headers=_HEADERS, timeout=30)
     resp.raise_for_status()
-    now_et = now.tz_convert("America/New_York").tz_localize(None)
+    now_et = now.tz_convert(EASTERN).tz_localize(None)
     best: tuple[datetime, str] | None = None
     for m in _PDF.finditer(resp.text):
-        day, hour, minute, half = m.groups()
-        stamp = datetime.strptime(
-            f"{day} {hour}:{minute or '00'} {half}", "%Y-%m-%d %I:%M %p"
-        )
+        stamp = report_time(m.group(0))
         if stamp <= now_et and (best is None or stamp > best[0]):
             best = (stamp, m.group(0))
     return best[1] if best else None

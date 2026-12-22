@@ -157,17 +157,11 @@ def main(argv: list[str] | None = None) -> None:
         from .injury_history import load_history
 
         reports = load_history(root, games, teams, pd.Timestamp.now(tz="UTC"))
+        team_ids = {t["name"]: tid for tid, t in teams.items()}
         feats = apply_pregame_availability(
-            feats,
-            pregame_availability(
-                pv,
-                games,
-                reports,
-                {t["name"]: tid for tid, t in teams.items()},
-            ),
+            feats, pregame_availability(pv, games, reports, team_ids)
         )
         ratings = monthly_ratings(player_box, games, store.load("stints"))
-        team_ids = {t["name"]: tid for tid, t in teams.items()}
         feats = apply_impact(
             feats,
             pregame_impact(pv, player_box, games, reports, team_ids, ratings),
@@ -191,7 +185,7 @@ def main(argv: list[str] | None = None) -> None:
         zero_shot = backtest_forecasts(tfm, tf, pf, season, sample=args.player_sample)
         # Fine-tune once on everything before the test season, then forecast
         # the whole season with that head: stricter than the daily job, which
-        # refreshes the head every morning.
+        # fine-tunes the head again on every run (four are scheduled a day).
         start = tf.loc[tf["season"] == season, "start"].min()
         series, ends, limits = training_series(
             tf, pf, start, start - pd.Timedelta(days=3 * 365)

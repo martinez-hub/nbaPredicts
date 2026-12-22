@@ -330,10 +330,10 @@ def live_impact(
 
 def apply_impact(feats: pd.DataFrame, imp: pd.DataFrame) -> pd.DataFrame:
     """Add impact_diff and each team's change from its last ten games."""
+    from .features import prior_mean
+
     imp = imp.merge(feats[["game_id", "start"]], on="game_id").sort_values("start")
-    typical = imp.groupby("team_id")["impact_pre"].transform(
-        lambda s: s.shift(1).rolling(10, min_periods=1).mean()
-    )
+    typical = imp.groupby("team_id")["impact_pre"].transform(prior_mean)
     imp = imp.assign(delta=(imp["impact_pre"] - typical).fillna(0.0)).set_index(
         ["game_id", "team_id"]
     )

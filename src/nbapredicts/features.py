@@ -2,10 +2,14 @@
 
 Every value attached to a game is computed from games that started strictly
 before it: rolling statistics are shifted by one game, Elo is read before the
-game updates it, and player values come from earlier appearances only. The one
-exception is availability (who suits up), which for past games is read from the
-box score and for upcoming games from ESPN's injury report; both are known at
-tip-off.
+game updates it, and player values come from earlier appearances only.
+Availability (who suits up) for upcoming games comes from the current rosters
+and injury reports. For past games, ``apply_pregame_availability`` uses the
+roster and that day's official injury report published before tip-off
+(everyone counts as available on a day without one). The box score (who
+actually played, ``team_state``'s value) stands in only where there is no
+pre-game roster, a team's first game in the data; that is the one place a
+game's own data enters its features.
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ SHORT, LONG = 8, 30  # EWM spans, in games
 ELO_START, ELO_K, ELO_HFA, ELO_CARRY = 1505.0, 20.0, 100.0, 0.75
 ROTATION = 8  # players counted in a team's availability strength
 REPLACEMENT_GMSC = 3.0  # value assumed for a player with no history
+FALLBACK_DAYS = 21  # a box-score fallback roster keeps players seen this recently
 
 RATE_COLS = [
     "off_rtg",
@@ -128,6 +133,12 @@ def _group_ewm(values: pd.Series, keys: pd.Series, span: int) -> pd.Series:
         .reset_index(level=0, drop=True)
         .reindex(values.index)
     )
+
+
+def prior_mean(s: pd.Series, n: int = 10) -> pd.Series:
+    """At each row, the mean of the non-missing values among the ``n`` rows
+    before it (the series shifted by one); NaN where all of them are missing."""
+    return s.shift(1).rolling(n, min_periods=1).mean()
 
 
 def _rolling_team_state(slots: pd.DataFrame) -> pd.DataFrame:
@@ -241,7 +252,11 @@ def _top_sum(values: pd.Series, keys: list[pd.Series]) -> pd.Series:
 
 
 def current_rosters(
-    pv: pd.DataFrame, recent_games: int = 10, espn: pd.DataFrame | None = None
+    pv: pd.DataFrame,
+    recent_games: int = 10,
+    espn: pd.DataFrame | None = None,
+    teams: list[str] | None = None,
+    now: pd.Timestamp | None = None,
 ) -> pd.DataFrame:
     """Each team's current players with their latest value.
 
@@ -250,12 +265,36 @@ def current_rosters(
     player with no history gets the replacement value. Without it, a player
     belongs to the team of his latest appearance if that was one of the
     team's last ``recent_games`` games.
+
+    ``teams`` names teams whose ESPN roster request failed. Each of them that
+    ``espn`` has no rows for gets its roster by the box-score rule, limited
+    to players whose latest game is within ``FALLBACK_DAYS`` of ``now``
+    (default: the newest game in ``pv``) and less any player ``espn`` lists
+    on another team. A player who joined such a team after his latest game
+    is missing from it.
     """
     latest = pv.sort_values("start").groupby("athlete_id").tail(1)
+    roster = None
     if espn is not None and not espn.empty:
         value = latest.set_index("athlete_id")["post_value"]
         roster = espn[["athlete_id", "name", "team_id"]].copy()
         roster["post_value"] = roster["athlete_id"].map(value).fillna(REPLACEMENT_GMSC)
+    if teams:
+        listed = set() if roster is None else set(roster["team_id"])
+        missing = set(teams) - listed
+        if missing:
+            box = current_rosters(pv, recent_games)
+            seen = box["athlete_id"].map(latest.set_index("athlete_id")["start"])
+            since = (pv["start"].max() if now is None else now) - pd.Timedelta(
+                days=FALLBACK_DAYS
+            )
+            fill = box[box["team_id"].isin(missing) & (seen >= since)]
+            if roster is None:
+                return fill.reset_index(drop=True)
+            fill = fill[~fill["athlete_id"].isin(roster["athlete_id"])]
+            if not fill.empty:
+                return pd.concat([roster, fill], ignore_index=True)
+    if roster is not None:
         return roster
     team_games_ = pv[["team_id", "game_id", "start"]].drop_duplicates(
         ["team_id", "game_id"]
@@ -375,9 +414,7 @@ def team_state(
     avail = availability(pv, upcoming, injuries, rosters)
     state = state.merge(avail, on=["game_id", "team_id"], how="left")
     state = state.sort_values(["start", "game_id"]).reset_index(drop=True)
-    state["avail_typical"] = state.groupby("team_id")["avail"].transform(
-        lambda s: s.shift(1).rolling(10, min_periods=1).mean()
-    )
+    state["avail_typical"] = state.groupby("team_id")["avail"].transform(prior_mean)
     state["avail_delta"] = state["avail"] - state["avail_typical"]
     state["is_home"] = state["is_home"].astype(bool)
     return state
@@ -590,9 +627,7 @@ def apply_pregame_availability(feats: pd.DataFrame, pre: pd.DataFrame) -> pd.Dat
     their delta is taken against the same pre-game average.
     """
     pre = pre.merge(feats[["game_id", "start"]], on="game_id").sort_values("start")
-    typical = pre.groupby("team_id")["avail_pre"].transform(
-        lambda s: s.shift(1).rolling(10, min_periods=1).mean()
-    )
+    typical = pre.groupby("team_id")["avail_pre"].transform(prior_mean)
     recent = pre.groupby("team_id")["avail_pre"].apply(lambda s: s.tail(10).mean())
     pre = pre.assign(delta=(pre["avail_pre"] - typical).fillna(0.0)).set_index(
         ["game_id", "team_id"]

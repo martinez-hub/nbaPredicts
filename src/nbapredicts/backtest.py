@@ -2,7 +2,7 @@
 
 Winner model: for each test season, train on every earlier season and predict
 the whole test season. That is stricter than the daily job, which retrains
-each morning on everything up to the night before.
+on every run (four are scheduled a day) on the games finished by then.
 
 TimesFM: one-step-ahead forecasts of every team game (and a sample of player
 games) in a test season, each from the games before it.

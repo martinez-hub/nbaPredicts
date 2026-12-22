@@ -32,6 +32,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
+import evalkit
 import numpy as np
 import pandas as pd
 
@@ -498,15 +499,10 @@ def rate() -> None:
             d_abs = (part["pred"] - part["margin"]).abs() - (
                 r["pred"] - r["margin"]
             ).abs()
-            boots = d_abs.to_numpy()[
-                RNG.integers(0, len(d_abs), (2000, len(d_abs)))
-            ].mean(axis=1)
+            gap = evalkit.bootstrap(d_abs, rng=RNG, digits=4)
             rows[str(season)] = {
                 **quality(part.reset_index()),
-                "mae_minus_production": [
-                    round(float(d_abs.mean()), 4),
-                    *np.round(np.percentile(boots, [2.5, 97.5]), 4).tolist(),
-                ],
+                "mae_minus_production": gap,
             }
         out["seasons"][name] = rows
         print(json.dumps({name: rows}), flush=True)

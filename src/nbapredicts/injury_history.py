@@ -1,17 +1,13 @@
 """The official injury report's history, rebuilt at each run.
 
 Past games' availability comes from each day's last official report
-published by 6:30 PM ET (``injuries.REPORT_CUTOFF``). That history used to
-be committed to the public repo; it is the league's data, so it is now
-rebuilt at each run instead, from sportsdataverse's free parsed copy of
-every version of the report (github.com/sportsdataverse/sportsdataverse-
-data, release ``nba_stats_injury_report``). The copy runs a day or two
-behind, so recent game days it lacks come straight from the league's PDFs.
-
-In a 2023-24..2025-26 backtest the rebuilt history did no worse than the
-committed one (it has every version, so each day's pick sits closer to the
-cutoff): the features-only model gained 0.0003 Brier pooled and the
-published stack was unchanged.
+published by 6:30 PM ET (``injuries.REPORT_CUTOFF``). It is the league's
+data, so it is not stored in the repo but rebuilt at each run from
+sportsdataverse's free parsed copy of every version of the report
+(github.com/sportsdataverse/sportsdataverse-data, release
+``nba_stats_injury_report``). With every version, each day's pick is the
+one closest to the cutoff. The copy runs a day or two behind, so recent
+game days it lacks come straight from the league's PDFs.
 
 A history that covers too few game days stops the run, rather than letting
 it train as if every player had been available.
@@ -28,6 +24,8 @@ from pathlib import Path
 import pandas as pd
 import requests
 
+from .archive_io import USER_AGENT
+from .collect import EASTERN, current_season
 from .injuries import REPORT_CUTOFF
 
 log = logging.getLogger(__name__)
@@ -40,8 +38,7 @@ FIRST_SEASON = 2019  # the copy starts 2018-12-17
 FIRST_DAY = "2018-12-17"
 # The copy's report_datetime is when each version went up: the file named
 # 05PM prints "as of 05:30 PM" and the CDN's Last-Modified for it is 5:30 PM
-# ET (checked 2019-2026); from 2025-12-21 names carry the minutes. Earlier
-# code stamped hourly files with the hour in their name, 30 minutes early.
+# ET (checked 2019-2026); from 2025-12-21 names carry the minutes.
 COLUMNS = (
     "team",
     "player",
@@ -54,8 +51,6 @@ COLUMNS = (
 )
 MIN_COVERAGE = 0.9  # share of past game days that must have a report
 RECENT_DAYS = 4  # game days this recent come from the league's own files
-
-USER_AGENT = "research-client/1.0"
 
 
 def daily_reports(release: pd.DataFrame) -> pd.DataFrame:
@@ -92,15 +87,10 @@ def injury_history(
     first_day: str = FIRST_DAY,
 ) -> pd.DataFrame:
     """The copy's daily reports, plus recent game days it lacks (fetched with
-    ``fetch_day``; today's is the latest report so far, as the run used to
-    record it); raises if too few game days have a report."""
+    ``fetch_day``; today's is the latest report so far); raises if too few
+    game days have a report."""
     history = daily_reports(release)
-    today = now.tz_convert("America/New_York").date()
-    game_days = sorted(
-        str(d)
-        for d in games.loc[games["status"] == "final", "date"].unique()
-        if date.fromisoformat(first_day) <= d <= today
-    )
+    game_days = _game_days(games, now, first_day)
     # The copy stops at its last refresh, so for the last few game days the
     # league's own cutoff report replaces it; the copy stands in when the
     # league has nothing for a day.
@@ -131,6 +121,33 @@ def injury_history(
     return history[list(COLUMNS)]
 
 
+def _game_days(games: pd.DataFrame, now: pd.Timestamp, first_day: str) -> list[str]:
+    """Days (ET, ``YYYY-MM-DD``) from ``first_day`` to today with a final game."""
+    today = now.tz_convert(EASTERN).date()
+    return sorted(
+        str(d)
+        for d in games.loc[games["status"] == "final", "date"].unique()
+        if date.fromisoformat(first_day) <= d <= today
+    )
+
+
+def missing_recent_days(
+    history: pd.DataFrame,
+    games: pd.DataFrame,
+    now: pd.Timestamp,
+    first_day: str = FIRST_DAY,
+) -> list[str]:
+    """The last ``RECENT_DAYS`` game days that have no report in ``history``.
+
+    ``injury_history`` checks coverage over every game day since
+    ``first_day``, so losing the newest few barely moves that share; on those
+    days every player counts as available.
+    """
+    covered = set(history["day"])
+    recent = _game_days(games, now, first_day)[-RECENT_DAYS:]
+    return [d for d in recent if d not in covered]
+
+
 def load_release(
     cache_dir: Path, last_season: int, max_age_hours: float = 6.0
 ) -> pd.DataFrame:
@@ -147,13 +164,31 @@ def load_release(
             and time.time() - path.stat().st_mtime > max_age_hours * 3600
         )
         if stale:
-            resp = session.get(RELEASE_FILE.format(season=season), timeout=120)
-            if resp.status_code == 404 and season == last_season:
-                continue  # the new season's file is not out yet
-            resp.raise_for_status()
-            tmp = path.with_suffix(".tmp")
-            tmp.write_bytes(resp.content)
-            tmp.rename(path)
+            try:
+                resp = session.get(RELEASE_FILE.format(season=season), timeout=120)
+                if resp.status_code == 404 and season == last_season:
+                    continue  # the new season's file is not out yet
+                resp.raise_for_status()
+                # A CDN error page can come with status 200; a parquet file
+                # starts and ends with the magic bytes PAR1.
+                if not (resp.content[:4] == resp.content[-4:] == b"PAR1"):
+                    raise RuntimeError(
+                        f"injury report release {season}: the download is not "
+                        f"a parquet file (starts {resp.content[:40]!r})"
+                    )
+            except (requests.RequestException, RuntimeError) as err:
+                if not path.exists():
+                    raise
+                message = (
+                    f"injury report release {season}: download failed, using "
+                    f"the cached file ({err})"
+                )
+                log.warning(message)
+                print(f"::warning::{message}", flush=True)
+            else:
+                tmp = path.with_suffix(".tmp")
+                tmp.write_bytes(resp.content)
+                tmp.rename(path)
         frames.append(pd.read_parquet(path))
     return pd.concat(frames, ignore_index=True)
 
@@ -173,7 +208,7 @@ def league_fetcher(teams: dict) -> Callable[[str], pd.DataFrame]:
         url, pdf = found
         raw = parse_report(pdf, names)
         published = report_time(url)
-        season = int(day[:4]) + (int(day[5:7]) >= 8)
+        season = current_season(date.fromisoformat(day))
         return raw.reindex(
             columns=["team", "player", "status", "reason", "game_date"]
         ).assign(day=day, published=published.strftime("%Y-%m-%d %H:%M"), season=season)

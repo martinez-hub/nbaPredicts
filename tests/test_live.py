@@ -4,6 +4,7 @@ import csv
 import gzip
 
 import pandas as pd
+import pytest
 
 from nbapredicts import live
 
@@ -181,3 +182,84 @@ def test_logger_on_a_full_disk_alerts_once_and_remembers(tmp_path, monkeypatch):
     later = NOW + pd.Timedelta(minutes=2)
     assert live.Logger(tmp_path, later).run() == {"skipped": "low disk"}
     assert len(shown) == 1 and "stopped" in shown[0]
+
+
+def test_every_client_sends_the_same_plain_user_agent():
+    from nbapredicts import archive_io, collect, injuries, injury_history
+
+    assert archive_io.USER_AGENT == "research-client/1.0"
+    assert live.USER_AGENT == injury_history.USER_AGENT == archive_io.USER_AGENT
+    assert injuries._HEADERS == {"User-Agent": archive_io.USER_AGENT}
+    assert live.EASTERN == collect.EASTERN == "America/New_York"
+
+
+def test_the_injury_modules_do_not_load_the_live_logger():
+    import subprocess
+    import sys
+
+    code = (
+        "import sys, nbapredicts.injuries, nbapredicts.injury_history; "
+        "print('nbapredicts.live' in sys.modules)"
+    )
+    out = subprocess.run(
+        [sys.executable, "-B", "-c", code], capture_output=True, text=True, check=True
+    )
+    assert out.stdout.strip() == "False"
+
+
+class _Session:
+    """Answers each request with the next status code and records the call."""
+
+    def __init__(self, *codes: int) -> None:
+        self.codes = list(codes)
+        self.calls: list[tuple] = []
+
+    def _answer(self, *call):
+        self.calls.append(call)
+        return type("Resp", (), {"status_code": self.codes.pop(0)})()
+
+    def get(self, url, **kwargs):
+        return self._answer("get", url, kwargs)
+
+    def post(self, url, **kwargs):
+        return self._answer("post", url, kwargs)
+
+
+def test_get_passes_its_arguments_and_returns_the_answer(tmp_path):
+    logger = live.Logger(tmp_path, now=NOW)
+    logger.session = _Session(200)
+    resp = logger.get("https://a.example/x", params={"q": 1}, allow_redirects=False)
+    assert resp.status_code == 200
+    assert logger.session.calls == [
+        (
+            "get",
+            "https://a.example/x",
+            {"timeout": 30, "params": {"q": 1}, "allow_redirects": False},
+        )
+    ]
+    assert "refused" not in logger.state
+
+
+@pytest.mark.parametrize("method", ["get", "post"])
+def test_a_host_that_refuses_is_logged_and_skipped_from_then_on(
+    tmp_path, caplog, method
+):
+    logger = live.Logger(tmp_path, now=NOW)
+    logger.session = _Session(403)
+    send = {
+        "get": lambda url: logger.get(url),
+        "post": lambda url: logger.post(url, [{"token_id": "1"}]),
+    }[method]
+    with caplog.at_level("ERROR", logger="nbapredicts.live"):
+        with pytest.raises(live.Refused):
+            send("https://b.example/books")
+    assert "b.example refused a plain client (403); skipping it" in caplog.text
+    assert logger.state["refused"] == {"b.example": logger.stamp}
+    with pytest.raises(live.Refused):
+        send("https://b.example/other")
+    assert len(logger.session.calls) == 1  # the second call never left
+    if method == "post":
+        assert logger.session.calls[0][2] == {
+            "json": [{"token_id": "1"}],
+            "timeout": 30,
+        }

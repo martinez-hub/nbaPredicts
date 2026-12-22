@@ -5,10 +5,10 @@ description = "Daily NBA game-winner predictions (EQUINE) and score/stat forecas
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    # Tip of the open-PR stack #236 -> #263 on mit-ll-responsible-ai/equine
-    # (branch maint/python-311-syntax). Pinned by SHA: the stack's branches
-    # are force-pushed as it is rebased. Bump with scripts/equine_stack_tip.py.
-    "equine @ git+https://github.com/mit-ll-responsible-ai/equine.git@c9d4ff784b3f12c2734dd8c199df9f49e81984d0",
+    # EQUINE at the tip of its open-PR stack, pinned by SHA (the stack's
+    # branches are force-pushed when rebased). equine_stack.json records the
+    # branch and PRs; .github/workflows/equine-stack.yml moves the pin.
+    "equine @ git+https://github.com/mit-ll-responsible-ai/equine.git@5c87b0ad5e35deafd0df38dd405ed64916431993",
     "timesfm[torch]==3.0.2",
     "torch>=2.14.1",
     "numpy>=2.0",

@@ -3,7 +3,13 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from nbapredicts.pipeline import _clean, select_upcoming, track_record
+from nbapredicts.collect import Store
+from nbapredicts.pipeline import (
+    _clean,
+    log_predictions,
+    select_upcoming,
+    track_record,
+)
 
 
 def schedule(starts: list[str], status: str = "scheduled") -> pd.DataFrame:
@@ -63,7 +69,45 @@ def test_track_record_scores_pre_tip_predictions():
     )
     assert record["n"] == 2 and record["correct"] == 1
     assert np.isclose(record["brier"], ((0.7 - 1) ** 2 + (0.6 - 0) ** 2) / 2)
+    assert record["team_pts_mae"] == (2 + 4 + 8 + 3) / 4
+    assert "team_pts_mae_tfm" not in record
     assert [r["correct"] for r in results] == [False, True]  # newest first
+
+
+def test_track_record_scores_timesfm_points_on_rows_that_log_them():
+    games = schedule(
+        ["2026-10-24T23:30Z", "2026-10-25T23:30Z", "2026-10-26T23:30Z"],
+        status="final",
+    )
+    games["home_pts"] = [110.0, 100.0, 90.0]
+    games["away_pts"] = [100.0, 104.0, 95.0]
+    preds = pd.DataFrame(
+        {
+            "game_id": ["0", "1", "2"],
+            "season": [2027] * 3,
+            "start": games["start"],
+            "home_id": ["a", "b", "a"],
+            "away_id": ["b", "a", "b"],
+            "p_home": [0.7, 0.6, 0.4],
+            "pred_home_pts": [112.0, 108.0, 91.0],
+            "pred_away_pts": [104.0, 101.0, 99.0],
+            "tfm_home_pts": [111.0, 98.0, np.nan],
+            "tfm_away_pts": [106.0, 103.0, 97.0],
+        }
+    )
+    record, _ = track_record(
+        preds,
+        pd.DataFrame(),
+        games,
+        pd.DataFrame(),
+        2027,
+        pd.Timestamp("2026-10-27T12:00Z"),
+    )
+    assert record["team_pts_mae"] == (2 + 4 + 8 + 3 + 1 + 4) / 6
+    # Only the two games that log TimesFM's own points on both sides.
+    assert record["team_pts_n_split"] == 2
+    assert record["team_pts_mae_tfm"] == (1 + 6 + 2 + 1) / 4
+    assert record["team_pts_mae_split"] == (2 + 4 + 8 + 3) / 4
 
 
 def test_clean_drops_nan_and_numpy_types():
@@ -76,6 +120,32 @@ def test_clean_drops_nan_and_numpy_types():
         }
     )
     assert out == {"a": 0.5, "b": None, "c": [3], "d": True}
+
+
+def test_clean_rounds_floats_and_drops_infinities():
+    cases = {
+        "py": (1.234567, 1.2346),
+        "f64": (np.float64(1.234567), 1.2346),
+        "f32": (np.float32(0.123456), 0.1235),
+        "inf": (float("inf"), None),
+        "-inf": (-np.inf, None),
+        "nan64": (np.float64("nan"), None),
+        "-inf32": (np.float32("-inf"), None),
+        "i32": (np.int32(-2), -2),
+        "int": (7, 7),
+        "str": ("x", "x"),
+        "none": (None, None),
+        "bool": (True, True),
+    }
+    out = _clean({k: v for k, (v, _) in cases.items()})
+    assert out == {k: want for k, (_, want) in cases.items()}
+    assert {k: type(out[k]) for k in ("py", "f64", "f32", "i32", "bool")} == {
+        "py": float,
+        "f64": float,
+        "f32": float,
+        "i32": int,
+        "bool": bool,
+    }
 
 
 def test_track_record_compares_with_the_market_on_the_same_games():
@@ -128,7 +198,7 @@ def test_track_record_separates_backfilled_predictions():
             "p_home": [0.7, 0.6, 0.4],
             "pred_home_pts": [112.0, 108.0, 100.0],
             "pred_away_pts": [104.0, 101.0, 101.0],
-            # As read back from the CSV: rows logged before the flag existed are NaN.
+            # As read back from the CSV: rows without the flag are NaN.
             "backfilled": [True, True, np.nan],
         }
     )
@@ -269,3 +339,595 @@ def test_first_line_survives_a_slate_with_no_lines_at_all():
         out = with_first_line(new, previous)
         assert out["first_line_at"].isna().all()
         assert out["first_line_p_market"].isna().all()
+
+
+def test_upcoming_window_counts_calendar_days_across_the_fall_back_change():
+    # 00:30 EDT on Oct 31; clocks fall back on Nov 1, a 25-hour day.
+    now = pd.Timestamp("2026-10-31T04:30Z")
+    games = schedule(
+        [
+            "2026-10-31T23:00Z",  # Oct 31
+            "2026-11-01T23:00Z",  # Nov 1
+            "2026-11-03T00:00Z",  # 7 PM EST on Nov 2: day three
+        ]
+    )
+    assert select_upcoming(games, now)["game_id"].tolist() == ["0", "1", "2"]
+
+
+def test_upcoming_window_counts_calendar_days_across_the_spring_forward_change():
+    # 11:30 PM EST on Mar 12; clocks spring forward on Mar 14, a 23-hour day.
+    now = pd.Timestamp("2027-03-13T04:30Z")
+    games = schedule(
+        [
+            "2027-03-14T00:00Z",  # 7 PM EST on Mar 13
+            "2027-03-14T23:00Z",  # Mar 14: day three
+            "2027-03-15T23:00Z",  # Mar 15: outside
+        ]
+    )
+    assert select_upcoming(games, now)["game_id"].tolist() == ["0", "1"]
+
+
+def test_recent_results_count_calendar_days_across_a_dst_change():
+    games = schedule(["2026-10-26T23:30Z", "2026-10-27T23:30Z"], status="final")
+    games["home_pts"] = [110.0, 100.0]
+    games["away_pts"] = [100.0, 104.0]
+    preds = pd.DataFrame(
+        {
+            "game_id": ["0", "1"],
+            "season": [2027] * 2,
+            "start": games["start"],
+            "home_id": ["a", "b"],
+            "away_id": ["b", "a"],
+            "p_home": [0.7, 0.6],
+            "pred_home_pts": [112.0, 108.0],
+            "pred_away_pts": [104.0, 101.0],
+        }
+    )
+    # 11:30 PM EST on Nov 2, the day after clocks fell back: seven calendar
+    # days back is Oct 26.
+    _, results = track_record(
+        preds,
+        pd.DataFrame(),
+        games,
+        pd.DataFrame(),
+        2027,
+        pd.Timestamp("2026-11-03T04:30Z"),
+    )
+    assert [r["game_id"] for r in results] == ["1", "0"]
+
+
+def _scored_games() -> tuple[pd.DataFrame, pd.DataFrame]:
+    games = schedule(["2026-10-25T23:30Z", "2026-10-26T23:30Z"], status="final")
+    games["home_pts"] = [110.0, 100.0]
+    games["away_pts"] = [100.0, 104.0]
+    preds = pd.DataFrame(
+        {
+            "game_id": ["0", "1"],
+            "season": [2027] * 2,
+            "start": games["start"],
+            "home_id": ["h", "h"],
+            "away_id": ["v", "v"],
+            "p_home": [0.7, 0.6],
+            "pred_home_pts": [112.0, 108.0],
+            "pred_away_pts": [104.0, 101.0],
+        }
+    )
+    return games, preds
+
+
+def _player_box(rows: list[tuple[str, str, float]]) -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "game_id": [r[0] for r in rows],
+            "athlete_id": [r[1] for r in rows],
+            "dnp": False,
+            "pts": [r[2] for r in rows],
+            "reb": 5.0,
+            "ast": 3.0,
+            "fg3m": 1.0,
+        }
+    )
+
+
+def _player_preds(rows: list[tuple[str, str, str, float]]) -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "game_id": [r[0] for r in rows],
+            "season": 2027,
+            "athlete_id": [r[1] for r in rows],
+            "predicted_at": [r[2] for r in rows],
+            "pts": [r[3] for r in rows],
+            "reb": 5.0,
+            "ast": 3.0,
+            "fg3m": 1.0,
+        }
+    )
+
+
+def test_track_record_scores_only_each_games_last_run_of_player_lines():
+    games, preds = _scored_games()
+    box = _player_box([("0", "a", 20.0), ("0", "b", 10.0), ("1", "c", 8.0)])
+    # Game 0: the first run listed a and b, the last run only a. b's row is
+    # left over from the first run and is not a prediction that stood.
+    player_preds = _player_preds(
+        [
+            ("0", "b", "2026-10-25T10:00:00Z", 4.0),
+            ("0", "a", "2026-10-25T22:00:00Z", 18.0),
+            ("1", "c", "2026-10-26T22:00:00Z", 11.0),
+        ]
+    )
+    record, _ = track_record(
+        preds, player_preds, games, box, 2027, pd.Timestamp("2026-10-27T12:00Z")
+    )
+    assert record["player_n"] == 2
+    assert np.isclose(record["player_mae"]["pts"], (2.0 + 3.0) / 2)
+
+
+def test_track_record_player_scores_on_a_log_with_one_run_per_game():
+    games, preds = _scored_games()
+    box = _player_box([("0", "a", 20.0), ("0", "b", 10.0), ("1", "c", 8.0)])
+    player_preds = _player_preds(
+        [
+            ("0", "a", "2026-10-25T22:00:00Z", 18.0),
+            ("0", "b", "2026-10-25T22:00:00Z", 4.0),
+            ("1", "c", "2026-10-26T22:00:00Z", 11.0),
+        ]
+    )
+    record, _ = track_record(
+        preds, player_preds, games, box, 2027, pd.Timestamp("2026-10-27T12:00Z")
+    )
+    assert record["player_n"] == 3
+    assert np.isclose(record["player_mae"]["pts"], (2.0 + 6.0 + 3.0) / 3)
+    assert record["player_mae"]["reb"] == 0.0
+
+
+def _player_run(at: str, rows: list[tuple[str, str]]) -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "game_id": [g for g, _ in rows],
+            "season": 2027,
+            "athlete_id": [a for _, a in rows],
+            "predicted_at": at,
+            "pts": 10.0,
+        }
+    )
+
+
+def _logged(store) -> list[tuple[str, str, str]]:
+    df = store.load("player_predictions")
+    return sorted(zip(df["game_id"], df["athlete_id"], df["predicted_at"], strict=True))
+
+
+def test_player_log_replaces_a_games_whole_row_set(tmp_path):
+    from nbapredicts.collect import Store
+    from nbapredicts.pipeline import log_predictions
+
+    store = Store(tmp_path)
+    games = pd.DataFrame(
+        {"game_id": ["1", "2"], "status": "scheduled", "season": [2027] * 2}
+    )
+    first = _player_run("t1", [("1", "a"), ("1", "b"), ("2", "c")])
+    log_predictions(store, "player_predictions", first, games)
+    second = _player_run("t2", [("1", "a"), ("2", "c")])
+    log_predictions(store, "player_predictions", second, games)
+    assert _logged(store) == [("1", "a", "t2"), ("2", "c", "t2")]
+
+
+def test_player_log_keeps_a_started_games_rows(tmp_path):
+    from nbapredicts.collect import Store
+    from nbapredicts.pipeline import log_predictions
+
+    store = Store(tmp_path)
+    games = pd.DataFrame(
+        {"game_id": ["1", "2"], "status": "scheduled", "season": [2027] * 2}
+    )
+    first = _player_run("t1", [("1", "a"), ("1", "b"), ("2", "c"), ("2", "d")])
+    log_predictions(store, "player_predictions", first, games)
+    games.loc[games["game_id"] == "1", "status"] = "in"
+    second = _player_run("t2", [("1", "a"), ("2", "c")])
+    log_predictions(store, "player_predictions", second, games)
+    assert _logged(store) == [("1", "a", "t1"), ("1", "b", "t1"), ("2", "c", "t2")]
+
+
+def test_game_log_keeps_earlier_rows_first_in_their_order(tmp_path):
+    from nbapredicts.collect import Store
+    from nbapredicts.pipeline import log_predictions
+
+    store = Store(tmp_path)
+    games = pd.DataFrame(
+        {"game_id": ["1", "2", "3"], "status": "scheduled", "season": [2027] * 3}
+    )
+    first = pd.DataFrame(
+        {"game_id": ["1", "2", "3"], "season": [2027] * 3, "p_home": [0.6, 0.5, 0.4]}
+    )
+    log_predictions(store, "predictions", first, games)
+    second = pd.DataFrame({"game_id": ["2"], "season": [2027], "p_home": [0.9]})
+    out = log_predictions(store, "predictions", second, games)
+    assert out["game_id"].tolist() == ["1", "3", "2"]
+    assert store.load("predictions")["p_home"].tolist() == [0.6, 0.4, 0.9]
+
+
+def test_prediction_log_freezes_started_games(tmp_path):
+    store = Store(tmp_path)
+    games = pd.DataFrame(
+        {
+            "game_id": ["1", "2"],
+            "status": ["scheduled", "scheduled"],
+            "season": [2027] * 2,
+        }
+    )
+    first = pd.DataFrame(
+        {"game_id": ["1", "2"], "season": [2027] * 2, "p_home": [0.6, 0.4]}
+    )
+    log_predictions(store, "predictions", first, games)
+
+    games.loc[games["game_id"] == "1", "status"] = "final"
+    second = pd.DataFrame(
+        {"game_id": ["1", "2"], "season": [2027] * 2, "p_home": [0.9, 0.1]}
+    )
+    log_predictions(store, "predictions", second, games)
+
+    logged = store.load("predictions").set_index("game_id")["p_home"]
+    assert logged["1"] == 0.6  # started: kept the pre-tip prediction
+    assert logged["2"] == 0.1  # not started: refreshed
+
+
+def test_prediction_log_ignores_an_empty_slate(tmp_path):
+    store = Store(tmp_path)
+    games = pd.DataFrame({"game_id": ["1"], "status": ["final"], "season": [2027]})
+    out = log_predictions(store, "predictions", pd.DataFrame(), games)
+    assert out.empty
+
+
+class _OddsClient:
+    """ESPN's core odds endpoint: one sportsbook line for ``lines``, none
+    for any other game."""
+
+    def __init__(self, lines: set[str]) -> None:
+        self.lines = lines
+        self.asked: list[str] = []
+
+    def get_url(self, url: str, **params) -> dict:
+        gid = url.split("/events/")[1].split("/")[0]
+        self.asked.append(gid)
+        if gid not in self.lines:
+            return {"items": []}
+        return {
+            "items": [
+                {
+                    "provider": {"name": "Book"},
+                    "homeTeamOdds": {"moneyLine": -150},
+                    "awayTeamOdds": {"moneyLine": 130},
+                }
+            ]
+        }
+
+
+def _odds_store(path) -> tuple[pd.DataFrame, object]:
+    from nbapredicts.collect import Store
+
+    store = Store(path)
+    games = schedule(
+        [
+            "2026-03-01T00:00Z",  # a: last season, ESPN has no line
+            "2026-11-01T00:00Z",  # b: has its line
+            "2026-11-20T00:00Z",  # c: no line stored yet
+            "2026-12-19T00:00Z",  # d: the latest final, refetched for the close
+            "2026-12-21T00:00Z",  # e: scheduled
+        ],
+        status="final",
+    )
+    games["game_id"] = list("abcde")
+    games["season"] = [2026, 2027, 2027, 2027, 2027]
+    games.loc[games["game_id"] == "e", "status"] = "scheduled"
+    store.save(
+        "odds",
+        pd.DataFrame(
+            {
+                "game_id": ["b", "d"],
+                "season": [2027, 2027],
+                "books": [3, 3],
+                "p_close": [0.6, 0.55],
+            }
+        ),
+    )
+    return games, store
+
+
+NOW = pd.Timestamp("2026-12-20T12:00Z")
+
+
+def test_odds_fill_earlier_gaps_and_skip_games_checked_without_a_line(tmp_path):
+    from nbapredicts.pipeline import update_season_odds
+
+    games, store = _odds_store(tmp_path)
+    first = _OddsClient({"d"})  # c has no line yet either
+    update_season_odds(store, first, games, 2027, NOW)
+    assert sorted(first.asked) == ["a", "c", "d"]
+    # Six hours on: only the latest final, for its close.
+    again = _OddsClient({"d"})
+    update_season_odds(store, again, games, 2027, NOW + pd.Timedelta(hours=6))
+    assert again.asked == ["d"]
+    # A week on, the games found without a line are asked again.
+    later = _OddsClient({"c", "d"})
+    update_season_odds(store, later, games, 2027, NOW + pd.Timedelta(days=8))
+    assert sorted(later.asked) == ["a", "c", "d"]
+    assert sorted(store.load("odds")["game_id"]) == ["b", "c", "d"]
+
+
+def test_odds_for_games_with_a_line_match_the_every_season_update(tmp_path):
+    from nbapredicts.pipeline import update_odds, update_season_odds
+
+    lines = {"a", "c", "d"}  # the earlier season's gap has a line now
+    games, one = _odds_store(tmp_path / "one")
+    update_season_odds(one, _OddsClient(lines), games, 2027, NOW)
+    _, every = _odds_store(tmp_path / "every")
+    update_odds(every, _OddsClient(lines), games)
+    pd.testing.assert_frame_equal(one.load("odds"), every.load("odds"))
+
+
+def test_earlier_season_gaps_are_asked_a_few_per_run(tmp_path, monkeypatch):
+    from nbapredicts import pipeline
+
+    monkeypatch.setattr(pipeline, "NO_LINE_MAX", 2)
+    games, store = _odds_store(tmp_path)
+    more = games[games["game_id"] == "a"].copy()
+    more = pd.concat([more] * 3, ignore_index=True)
+    more["game_id"] = ["f", "g", "h"]
+    more["start"] += pd.to_timedelta([1, 2, 3], unit="D")
+    games = pd.concat([games, more], ignore_index=True)
+    first = _OddsClient({"d"})
+    pipeline.update_season_odds(store, first, games, 2027, NOW)
+    assert sorted(first.asked) == ["c", "d", "g", "h"]  # the two newest gaps
+    again = _OddsClient({"d"})
+    pipeline.update_season_odds(store, again, games, 2027, NOW + pd.Timedelta(hours=6))
+    assert sorted(again.asked) == ["a", "d", "f"]
+
+
+def test_odds_for_a_season_with_no_finals_yet(tmp_path):
+    from nbapredicts.pipeline import update_season_odds
+
+    games, store = _odds_store(tmp_path)
+    games.loc[games["season"] == 2027, "status"] = "scheduled"
+    client = _OddsClient(set())
+    assert update_season_odds(store, client, games, 2027, NOW) == 1
+    assert client.asked == ["a"]
+    again = _OddsClient(set())
+    later = NOW + pd.Timedelta(hours=6)
+    assert update_season_odds(store, again, games, 2027, later) == 0
+    assert again.asked == []
+
+
+def test_games_still_scheduled_long_after_their_start_are_flagged():
+    from nbapredicts.pipeline import stale_games
+
+    now = pd.Timestamp("2026-12-20T15:00Z")
+    games = schedule(
+        [
+            "2026-12-18T00:30Z",  # final
+            "2026-12-19T00:30Z",  # 38.5 h ago and still scheduled
+            "2026-12-20T07:30Z",  # 7.5 h ago: may still be finishing
+            "2026-12-20T23:00Z",  # tonight
+        ]
+    )
+    games["season"] = 2027
+    games.loc[games["game_id"] == "0", "status"] = "final"
+    assert stale_games(games, now, 2027) == ["1"]
+    assert stale_games(games[games["game_id"] != "1"], now, 2027) == []
+    # An earlier season's leftover cannot be refreshed by the current-season
+    # collection, so it is not flagged.
+    games.loc[games["game_id"] == "1", "season"] = 2026
+    assert stale_games(games, now, 2027) == []
+
+
+def test_roster_sources_name_where_each_teams_roster_came_from():
+    from nbapredicts.pipeline import roster_sources
+
+    rosters = pd.DataFrame({"team_id": ["1", "1", "2"], "athlete_id": ["a", "b", "c"]})
+    assert roster_sources(["2"], rosters) == {"1": "espn", "2": "box_score"}
+    assert roster_sources([], rosters) == {"1": "espn", "2": "espn"}
+
+
+def test_roster_requests_that_fail_are_named():
+    from nbapredicts.espn import ESPNError, fetch_rosters
+
+    class Client:
+        def get(self, path: str, **params) -> dict:
+            if path == "teams/2/roster":
+                raise ESPNError("HTTP 503")
+            if path == "teams/3/roster":
+                return {"athletes": []}  # an answer with nobody on it
+            return {"athletes": [{"id": 7, "displayName": "Al Roe"}]}
+
+    rows, failed = fetch_rosters(Client(), ["1", "2", "3"])
+    assert failed == ["2", "3"]
+    assert rows == [{"team_id": "1", "athlete_id": "7", "name": "Al Roe"}]
+
+
+def test_warnings_print_as_actions_annotations(capsys):
+    from nbapredicts.pipeline import _warn
+
+    _warn("two games are stale")
+    assert capsys.readouterr().out == "::warning::two games are stale\n"
+
+
+class _TeamsClient:
+    def __init__(self, ids: list[str], fail: bool = False) -> None:
+        self.ids, self.fail, self.calls = ids, fail, 0
+
+    def teams(self) -> list[dict]:
+        from nbapredicts.espn import ESPNError
+
+        self.calls += 1
+        if self.fail:
+            raise ESPNError("HTTP 503")
+        return [
+            {
+                "id": i,
+                "abbreviation": f"T{i}",
+                "displayName": f"Team {i}",
+                "name": f"T{i}",
+                "color": "112233",
+            }
+            for i in self.ids
+        ]
+
+
+def _teams_file(path) -> object:
+    import json
+
+    file = path / "teams.json"
+    teams = {
+        i: {"abbr": f"T{i}", "name": f"Team {i}", "short": f"T{i}", "color": "#112233"}
+        for i in ("1", "2")
+    }
+    file.write_text(json.dumps(teams))
+    return file
+
+
+def _team_games(pairs: list[tuple[str, str]]) -> pd.DataFrame:
+    return pd.DataFrame(
+        {"home_id": [h for h, _ in pairs], "away_id": [a for _, a in pairs]}
+    )
+
+
+def test_teams_are_refetched_when_a_game_names_an_unknown_team(tmp_path):
+    import json
+
+    from nbapredicts.pipeline import load_teams
+
+    file = _teams_file(tmp_path)
+    # ESPN's list has the new team 3 and, this time, lacks team 1.
+    client = _TeamsClient(["2", "3"])
+    teams = load_teams(client, file, _team_games([("1", "2"), ("3", "1")]))
+    assert sorted(teams) == ["1", "2", "3"]
+    assert sorted(json.loads(file.read_text())) == ["1", "2", "3"]
+
+
+def test_teams_file_is_used_when_every_team_is_known(tmp_path):
+    import json
+
+    from nbapredicts.pipeline import load_teams
+
+    file = _teams_file(tmp_path)
+    client = _TeamsClient(["1", "2", "3"])
+    teams = load_teams(client, file, _team_games([("1", "2")]))
+    assert client.calls == 0
+    assert teams == json.loads(file.read_text())
+
+
+def test_teams_file_is_kept_when_the_refetch_fails(tmp_path):
+    from nbapredicts.pipeline import load_teams
+
+    file = _teams_file(tmp_path)
+    teams = load_teams(_TeamsClient([], fail=True), file, _team_games([("1", "3")]))
+    assert sorted(teams) == ["1", "2"]
+
+
+def test_teams_file_is_kept_when_the_refetch_returns_an_unexpected_body(tmp_path):
+    from nbapredicts.pipeline import load_teams
+
+    class Odd(_TeamsClient):
+        def teams(self) -> list[dict]:
+            return [{"id": "3"}]  # no abbreviation or names
+
+    file = _teams_file(tmp_path)
+    teams = load_teams(Odd([]), file, _team_games([("1", "3")]))
+    assert sorted(teams) == ["1", "2"]
+
+
+def test_track_record_keeps_unstamped_games_and_drops_unstamped_leftovers():
+    games, preds = _scored_games()
+    box = _player_box(
+        [("0", "a", 20.0), ("0", "b", 10.0), ("1", "c", 8.0), ("1", "d", 5.0)]
+    )
+    player_preds = _player_preds(
+        [
+            # Game 0: no row has a stamp, so all of them count.
+            ("0", "a", np.nan, 18.0),
+            ("0", "b", np.nan, 4.0),
+            # Game 1: a row without a stamp beside a stamped run counts as
+            # an earlier run and is dropped.
+            ("1", "c", "2026-10-26T22:00:00Z", 11.0),
+            ("1", "d", np.nan, 0.0),
+        ]
+    )
+    record, _ = track_record(
+        preds, player_preds, games, box, 2027, pd.Timestamp("2026-10-27T12:00Z")
+    )
+    assert record["player_n"] == 3
+    assert np.isclose(record["player_mae"]["pts"], (2.0 + 6.0 + 3.0) / 3)
+
+
+def test_teams_ignore_missing_ids_and_other_seasons(tmp_path):
+    from nbapredicts.pipeline import load_teams
+
+    file = _teams_file(tmp_path)
+    client = _TeamsClient(["1", "2", "9"])
+    games = pd.DataFrame(
+        {
+            "home_id": ["1", np.nan, "9"],
+            "away_id": ["2", "2", "1"],
+            "season": [2027, 2027, 2026],
+        }
+    )
+    teams = load_teams(client, file, games, 2027)
+    assert client.calls == 0
+    assert sorted(teams) == ["1", "2"]
+
+
+def test_odds_on_a_store_with_no_lines_yet(tmp_path):
+    from nbapredicts.collect import Store
+    from nbapredicts.pipeline import update_season_odds
+
+    games, _ = _odds_store(tmp_path / "unused")
+    store = Store(tmp_path / "empty")
+    client = _OddsClient(set())
+    assert update_season_odds(store, client, games, 2027, NOW) == 4
+    assert sorted(store.load("odds_no_line")["game_id"]) == ["a", "b", "c", "d"]
+
+
+def test_odds_requests_that_fail_are_not_noted_as_without_a_line(tmp_path):
+    from nbapredicts.espn import ESPNError
+    from nbapredicts.pipeline import update_season_odds
+
+    class Down(_OddsClient):
+        def get_url(self, url: str, **params) -> dict:
+            if "/events/a/" in url:
+                self.asked.append("a")
+                raise ESPNError("HTTP 503")
+            return super().get_url(url, **params)
+
+    games, store = _odds_store(tmp_path)
+    update_season_odds(store, Down({"d"}), games, 2027, NOW)
+    assert sorted(store.load("odds_no_line")["game_id"]) == ["c"]
+    again = _OddsClient({"d"})
+    update_season_odds(store, again, games, 2027, NOW + pd.Timedelta(hours=6))
+    assert sorted(again.asked) == ["a", "d"]
+
+
+def test_the_public_win_model_block_names_no_library():
+    from nbapredicts.pipeline import MODEL_FEATURES, winner_info
+    from nbapredicts.winner import WinnerConfig
+
+    info = winner_info(WinnerConfig(hidden=(32,), emb_dim=16), 900, 400, 3, 12)
+    # The predictions page reads embedding, mirrored, features, trained_on and
+    # stacked; nothing that names or pins the library is published.
+    assert list(info) == [
+        "embedding",
+        "mirrored",
+        "features",
+        "trained_on",
+        "stacked",
+        "epochs",
+    ]
+    widths = f"{len(MODEL_FEATURES) + 1}→32→16"
+    assert info["embedding"] == "spectrally normalized residual layers, " + widths
+    assert info["mirrored"] is True and info["features"] == MODEL_FEATURES
+    assert (info["trained_on"], info["epochs"]) == (900, 12)
+    assert info["stacked"] == {
+        "inputs": ["betting line log-odds", "feature model log-odds"],
+        "embedding": "MLP 2→8→4",
+        "trained_on": 400,
+        "games_using_line": 3,
+    }

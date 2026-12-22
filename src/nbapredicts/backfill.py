@@ -1,9 +1,8 @@
 """Predictions, after the fact, for finished games the daily job never saw.
 
-The season can start before the job does (2026-27 began on Oct 20; the job's
-first slate was Oct 27), and a scheduled run can be dropped. For each such
-game this reproduces what the job would have published, with nothing from
-its day or later:
+The season can start before the job does (2026-27 began on Oct 20), and a
+scheduled run can be dropped. For each such game this reproduces what the
+job would have published, with nothing from its day or later:
 
 - the injury history gets each missing day's report, the latest the league's
   CDN has by 6:30 PM ET, the same rule as the archive and the daily job;
@@ -52,6 +51,8 @@ from .winner import WinnerConfig, fit
 log = logging.getLogger(__name__)
 
 REPORT_URL = "https://ak-static.cms.nba.com/referee/injury/Injury-Report_{stamp}.pdf"
+NOT_THERE = (403, 404)  # the CDN answers a file that does not exist with 403
+MAX_CONNECTION_ERRORS = 3  # in a row: the CDN is unreachable, the day is given up
 
 
 def report_by_cutoff(day: str) -> tuple[str, bytes] | None:
@@ -67,16 +68,35 @@ def report_by_cutoff(day: str) -> tuple[str, bytes] | None:
     start = t.replace(hour=0, minute=0)
     session = requests.Session()
     session.headers.update(_HEADERS)
-    while t >= start:
+    found: tuple[str, bytes] | None = None
+    tried, failed, in_a_row = 0, [], 0
+    while t >= start and found is None and in_a_row < MAX_CONNECTION_ERRORS:
         url = REPORT_URL.format(stamp=t.strftime("%Y-%m-%d_%I_%M%p"))
+        tried += 1
         try:
             resp = session.get(url, timeout=30)
-            if resp.status_code == 200 and resp.content[:4] == b"%PDF":
-                return url, resp.content
         except requests.RequestException as err:
-            log.warning("report %s: %s", url, err)
+            in_a_row += 1
+            failed.append(f"{url}: {err}")
+        else:
+            in_a_row = 0
+            if resp.status_code == 200 and resp.content[:4] == b"%PDF":
+                found = url, resp.content
+            elif resp.status_code not in NOT_THERE:
+                kind = "not a PDF" if resp.status_code == 200 else "unexpected"
+                failed.append(f"{url}: HTTP {resp.status_code} ({kind})")
         t -= timedelta(minutes=15)
-    return None
+    if failed:
+        # One line per day, not one per candidate.
+        log.warning(
+            "report for %s: %d of %d requests failed%s; last %s",
+            day,
+            len(failed),
+            tried,
+            ", gave up" if in_a_row >= MAX_CONNECTION_ERRORS else "",
+            failed[-1],
+        )
+    return found
 
 
 def backfill(
