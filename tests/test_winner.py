@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
+import torch
 
 from nbapredicts.winner import WinnerConfig, WinnerModel, fit, mirror_rule, mirrored
 from tests.conftest import league_features
@@ -41,6 +44,33 @@ def test_saved_model_round_trips(league, tmp_path):
     np.testing.assert_allclose(
         wm.predict(feats)["p_home"], loaded.predict(feats)["p_home"], rtol=1e-5
     )
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_the_gp_head_reads_the_settings_it_is_given(league, tmp_path, saved):
+    """EquineGP takes neither setting as an argument, so an EQUINE version that
+    stops reading one of them has to fail here."""
+    feats = league_features(*league)
+    wm = fit(feats, FAST)
+    if saved:
+        wm.save(tmp_path)
+        wm = WinnerModel.load(tmp_path)
+    head, x = wm.model.model, wm._x(feats)
+    with torch.no_grad():
+        unnormalized = head.rff(head.jl(head.feature_extractor(x)))
+        torch.testing.assert_close(wm.model.compute_embeddings(x), unnormalized)
+    p = wm.predict(feats)["p_home"]
+    head.mean_field_factor = 25.0
+    assert not np.allclose(p, wm.predict(feats)["p_home"], atol=1e-4)
+
+
+def test_the_gp_head_can_keep_its_layer_norm(league):
+    feats = league_features(*league)
+    wm = fit(feats, replace(FAST, normalize_gp_features=True))
+    head, x = wm.model.model, wm._x(feats)
+    with torch.no_grad():
+        normalized = head.rff(head.normalize(head.jl(head.feature_extractor(x))))
+        torch.testing.assert_close(wm.model.compute_embeddings(x), normalized)
 
 
 def test_every_model_feature_reads_from_the_away_side():
