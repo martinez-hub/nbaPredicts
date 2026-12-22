@@ -37,28 +37,40 @@ def gh(path: str, **params: object) -> object:
     return resp.json()
 
 
+def gh_all(path: str, **params: object) -> list:
+    """Every item of a paginated list endpoint, following pages of 100."""
+    items, page = [], 1
+    while True:
+        batch = gh(path, **params, per_page=100, page=page)
+        items += batch
+        if len(batch) < 100:
+            return items
+        page += 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--write", action="store_true", help="update the pins")
     args = parser.parse_args()
 
-    prs = gh(f"/repos/{REPO}/pulls", state="open", per_page=100)
+    prs = gh_all(f"/repos/{REPO}/pulls", state="open")
     same_repo = [p for p in prs if p["head"]["repo"]["full_name"] == REPO]
     by_base: dict[str, list[dict]] = {}
     for p in same_repo:
         by_base.setdefault(p["base"]["ref"], []).append(p)
 
-    chain, branch = [], "main"
+    chain, branch, seen = [], "main", {"main"}
     while True:
         # Dependabot PRs also target main; the stack is the branch that other
         # PRs build on, so prefer a child that is itself a base.
-        children = by_base.get(branch, [])
+        children = [c for c in by_base.get(branch, []) if c["head"]["ref"] not in seen]
         children.sort(key=lambda p: (p["head"]["ref"] not in by_base, p["number"]))
         if not children:
             break
         nxt = children[0]
         chain.append(nxt)
         branch = nxt["head"]["ref"]
+        seen.add(branch)
 
     if not chain:
         # Everything merged: the newest code is main itself.
@@ -95,6 +107,24 @@ def main() -> int:
         current = json.loads(stack_file.read_text())
         if current.get("commit") == sha and current.get("prs") == prs_in_stack:
             print("pin is already at the tip; nothing to do")
+            return 0
+        # A pinned PR that is still open but no longer reachable from main
+        # (its base is neither main nor in the chain) means the stack is being
+        # rebuilt, or the PR list came back incomplete: the new tip would drop
+        # its changes. A PR retargeted to main stands alone and is left out.
+        stacked = set(prs_in_stack)
+        cut_off = sorted(
+            p["number"]
+            for p in prs
+            if p["number"] in set(current.get("prs") or [])
+            and p["number"] not in stacked
+            and p["base"]["ref"] != "main"
+        )
+        if cut_off:
+            print(
+                f"::warning::open PRs {cut_off} are cut off from the stack; "
+                "keeping the current pin"
+            )
             return 0
 
     if args.write:
