@@ -1,21 +1,31 @@
-"""Archive Polymarket's NBA game prices (1-minute) and trades, kept local.
+"""Archive Polymarket's NBA game prices and trades, kept local.
 
 Polymarket's prices carry timestamps and are free from 2024-25. Its Data API
 keeps 1-minute points for only about a week (5-minute for about two months),
 so the history is archived while it is served. Files written before
-2026-12-11 came from the CLOB's batch route, which served 1-minute points for
-the whole window; later files have 5-minute points for any part of a window
-older than the 1-minute horizon (each point records its width).
+2026-12-11 have 1-minute points for the whole window; later files have
+5-minute points for any part of a window older than the 1-minute horizon
+(each point records its width).
 
 Research only: nothing here trades. Everything stays in data_local/ (never
 the repo or the site), requests go one at a time with a plain client name,
 and a refusal stops the run rather than being worked around.
 
     uv run python scripts/polymarket_archive.py events   # find the games
-    uv run python scripts/polymarket_archive.py prices   # 1-minute prices
+    uv run python scripts/polymarket_archive.py prices   # 1- and 5-minute prices
     uv run python scripts/polymarket_archive.py trades   # moneyline trades
 
-Each step skips what is already on disk, so a stopped run resumes.
+Each step skips what is already on disk, so a stopped run resumes. Some
+saved files are fetched again while the game is recent: an event saved
+before it settled (so its markets are archived while their 1-minute points
+are served; the settled copy replaces it), a price or trades file saved
+before its market closed (new price points are added to the saved ones;
+trades are replaced only by a list at least as long), a price history with
+no points, a trades file with no trades (once, the next day), and a file
+that cannot be read (counted as a failure).
+prices and trades count what they saved and what failed, and exit 1 when
+something failed and nothing was saved, when more failed than were saved,
+or when 10 items in a row failed (they stop there).
 """
 
 from __future__ import annotations
@@ -25,9 +35,11 @@ import csv
 import gzip
 import json
 import logging
+import os
 import re
 import sys
 import time
+import zlib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -35,6 +47,9 @@ import pandas as pd
 import requests
 
 from nbapredicts.collect import Store
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from archive_io import atomic_write_text, retry_after, run_failed  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data_local" / "polymarket"
@@ -46,6 +61,23 @@ GAME_SLUG = re.compile(r"^nba-([a-z]{3})-([a-z]{3})-(\d{4}-\d{2}-\d{2})$")
 PAUSE = 0.25  # seconds between requests: about 4 a second, far under the limits
 USER_AGENT = "research-client/1.0"
 TRADE_FIELDS = ["timestamp", "side", "outcome_index", "price", "size"]
+FAILURES_IN_A_ROW = 10  # the API is down or refusing us: stop, don't wait out each
+RECHECK = timedelta(days=60)  # how long the Data API keeps 5-minute points
+# An empty trades answer can be a passing fault of the API, so it is asked once
+# more by the next day's run. Most prop markets never trade, so a longer window
+# would ask tens of thousands of markets again on every run.
+TRADES_RECHECK = timedelta(hours=36)
+EMPTY_FILE_BYTES = 256  # a saved price history or trades file with none is smaller
+# What a failed or malformed answer raises for one token or market: it counts
+# as failed and the run goes on (Refused, a RuntimeError, is handled first).
+ITEM_ERRORS = (
+    RuntimeError,
+    requests.RequestException,
+    KeyError,
+    ValueError,
+    TypeError,
+    AttributeError,
+)
 
 log = logging.getLogger("polymarket_archive")
 
@@ -68,7 +100,7 @@ def request(
         if resp.status_code in (401, 403, 451):
             raise Refused(f"{resp.status_code} from {resp.url}")
         if resp.status_code in (429, 500, 502, 503, 504):
-            wait = float(resp.headers.get("Retry-After") or 10 * (attempt + 1))
+            wait = retry_after(resp, 10 * (attempt + 1))
             log.warning("%s: %d, waiting %.0f s", url, resp.status_code, wait)
             time.sleep(wait)
             continue
@@ -94,6 +126,25 @@ def read_json(path: Path) -> object:
         return json.load(f)
 
 
+# What reading a cut-off or corrupt gzip file raises.
+UNREADABLE = (OSError, EOFError, ValueError, zlib.error)
+
+
+def _read_or_none(path: Path) -> object | None:
+    """The file's JSON, or None when it cannot be read."""
+    try:
+        return read_json(path)
+    except UNREADABLE as err:
+        log.warning("%s: cannot be read (%s); fetched again", path, err)
+        return None
+
+
+def _saved_closed(path: Path) -> bool | None:
+    """Whether a saved event is settled; None when it cannot be read."""
+    event = _read_or_none(path)
+    return bool(event.get("closed")) if isinstance(event, dict) else None
+
+
 # --------------------------------------------------------------------------
 # Events: one per game
 # --------------------------------------------------------------------------
@@ -105,9 +156,9 @@ EVENTS_PAGE = 100
 def series_events(session: requests.Session) -> list[dict]:
     """Settled game events in Polymarket's NBA series (2025-26 on).
 
-    The endpoint refuses offsets past 2,000 (a 422 since 2026-11-26), so the
-    pages are keyed on startDate instead: each request starts one second
-    before the last startDate seen, and events already seen are dropped.
+    The endpoint refuses offsets past 2,000 (422), so the pages are keyed
+    on startDate: each request starts one second before the last startDate
+    seen, and events already seen are dropped.
     Events are created in bursts that share a startDate, hence the overlap.
     """
     out: list[dict] = []
@@ -157,17 +208,35 @@ def slug_candidates(away: str, home: str, game: pd.Series) -> list[str]:
     return [f"nba-{a}-{h}-{d}" for d in days for a, h in ((away, home), (home, away))]
 
 
-def find_events(session: requests.Session) -> None:
+def find_events(session: requests.Session) -> tuple[int, int]:
+    """Save the game events not on disk yet. Returns (written, unreadable
+    saved copies)."""
     teams = json.loads((ROOT / "data" / "teams.json").read_text())
     events = series_events(session)
     log.info("series %d: %d settled game events", NBA_SERIES, len(events))
     codes = team_codes(events, teams)
     if len(codes) < 30:
         log.warning("learned codes for %d teams only: %s", len(codes), codes)
+    # A copy saved before its market settled has no closedTime and the
+    # pre-settlement prices; a settled copy replaces it, from the series when
+    # it lists the event, else from a lookup by slug while the game is recent.
+    recent = datetime.now(UTC) - RECHECK
+    replaced = written = unreadable = 0
+    compared: set[str] = set()
     for e in events:
         path = OUT / "events" / f"{e['slug']}.json.gz"
-        if not path.exists():
-            write_json(path, e)
+        if path.exists():
+            end = _time(e.get("endDate"))
+            if not e.get("closed") or end is None or end < recent:
+                continue
+            compared.add(e["slug"])
+            closed = _saved_closed(path)
+            if closed:
+                continue
+            unreadable += closed is None
+            replaced += 1
+        write_json(path, e)
+        written += 1
     # Before the series existed: look each game up by its slug.
     games = Store(ROOT / "data").load("games")
     games = games[(games["status"] == "final") & (games["start"] >= FIRST_DAY)]
@@ -180,6 +249,7 @@ def find_events(session: requests.Session) -> None:
     )
     settled = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=3)
     missing = []
+    unsettled = 0
     for _, g in games.sort_values("start").iterrows():
         if g["game_id"] in was_missing and g["start"] < settled:
             missing.append(g["game_id"])
@@ -188,7 +258,23 @@ def find_events(session: requests.Session) -> None:
         if not away or not home:
             continue
         cands = slug_candidates(away, home, g)
-        if any(c in known for c in cands):
+        saved = next((c for c in cands if c in known), None)
+        if saved:
+            path = OUT / "events" / f"{saved}.json.gz"
+            if saved in compared or g["start"] < recent:
+                continue
+            closed = _saved_closed(path)
+            if closed:
+                continue
+            unreadable += closed is None
+            hits = get(session, f"{GAMMA}/events", slug=saved)
+            # Any copy replaces one that cannot be read.
+            if hits and (closed is None or hits[0].get("closed")):
+                write_json(path, hits[0])
+                replaced += 1
+                written += 1
+            else:
+                unsettled += 1
             continue
         found = None
         for slug in cands:
@@ -197,18 +283,43 @@ def find_events(session: requests.Session) -> None:
                 found = hits[0]
                 break
         if found:
+            # Saved even before it settles, so its markets get price and trade
+            # jobs while their 1-minute points are still served.
             write_json(OUT / "events" / f"{found['slug']}.json.gz", found)
+            written += 1
             known.add(found["slug"])
+            unsettled += not found.get("closed")
         else:
             missing.append(g["game_id"])
-    log.info("%d events on disk; %d games with no event", len(known), len(missing))
-    missing_path.write_text(json.dumps(missing))
+    log.info(
+        "%d events on disk; %d games with no event; %d not settled yet; "
+        "%d saved copies replaced; %d could not be read",
+        len(known),
+        len(missing),
+        unsettled,
+        replaced,
+        unreadable,
+    )
+    atomic_write_text(missing_path, json.dumps(missing))
+    return written, unreadable
 
 
-def markets(kinds: set[str] | None) -> list[tuple[str, dict]]:
+def markets(
+    kinds: set[str] | None, skipped: list[Path] | None = None
+) -> list[tuple[str, dict]]:
+    """(slug, market) for every market of the kinds in the saved events. An
+    event file that cannot be read is left out and added to skipped."""
     out = []
     for path in sorted((OUT / "events").glob("*.json.gz")):
-        event = read_json(path)
+        try:
+            event = read_json(path)
+        except UNREADABLE as err:
+            event = None
+            log.warning("%s: cannot be read (%s); its markets are skipped", path, err)
+        if not isinstance(event, dict) or "slug" not in event:
+            if skipped is not None:
+                skipped.append(path)
+            continue
         for m in event.get("markets", []):
             kind = m.get("sportsMarketType") or "moneyline"
             if kinds is None or kind in kinds:
@@ -229,11 +340,11 @@ def _time(text: str | None) -> datetime | None:
     return pd.Timestamp(text).tz_convert(UTC).to_pydatetime()
 
 
-# The CLOB's price-history routes (GET /prices-history, POST
-# /batch-prices-history) return 410 Gone since 2026-12-11. The Data API's
-# /v2/prices-history replaced them: one token per request, a start/end window
-# of at most 15 days, up to 10,000 points a page. It keeps 1-minute points
-# for about a week and 5-minute points for about two months.
+# Price history comes from the Data API's /v2/prices-history (the CLOB's
+# GET /prices-history and POST /batch-prices-history answer 410 Gone): one
+# token per request, a start/end window of at most 15 days, up to 10,000
+# points a page. It keeps 1-minute points for about a week and 5-minute
+# points for about two months.
 PRICES = f"{DATA}/v2/prices-history"
 FINE, COARSE = 60, 300  # bucket widths in seconds
 FINE_SPAN = timedelta(days=6)  # 8,640 one-minute points: one page
@@ -301,34 +412,143 @@ def _priority(job: tuple[Path, str, dict, str]) -> tuple:
     return (rank, m.group(3) if m else "", job[3])
 
 
-def archive_prices(session: requests.Session, kinds: set[str] | None) -> None:
+def _stat(path: Path) -> os.stat_result | None:
+    """The file's stat, or None when there is no such file."""
+    try:
+        return path.stat()
+    except FileNotFoundError:
+        return None
+
+
+def _saved_before(st: os.stat_result, closed: datetime | None) -> bool:
+    """The file was written before its market closed."""
+    return closed is not None and st.st_mtime < closed.timestamp()
+
+
+def _touch(path: Path) -> None:
+    """Mark a file as checked now (its mtime), without changing it."""
+    try:
+        os.utime(path)
+    except OSError as err:
+        log.warning("%s: %s", path, err)
+
+
+def _saved_history(path: Path) -> list | None:
+    """A saved price file's points; None when it cannot be read."""
+    saved = _read_or_none(path)
+    history = saved.get("history") if isinstance(saved, dict) else None
+    return history if isinstance(history, list) else None
+
+
+def _merged(old: list[dict], new: list[dict]) -> list[dict]:
+    """old's points, plus new's at timestamps old lacks. An earlier answer is
+    at least as fine as a later one: the finer points expire first."""
+    points = {p["t"]: p for p in new}
+    points.update((p["t"], p) for p in old)
+    return [points[t] for t in sorted(points)]
+
+
+def archive_prices(
+    session: requests.Session, kinds: set[str] | None
+) -> tuple[int, int, bool]:
     """Every market of every game, token by token over the market's window.
     Both sides of a moneyline (``p`` may not be complementary), one side
-    elsewhere."""
+    elsewhere. Returns (saved, failed, stopped early).
+
+    An empty answer is saved, so the file records the attempt, and counts as
+    a failure; while the market is recent the next runs ask again, and an
+    answer that is still empty then is not counted again. A file saved before
+    its market closed is asked again once it has closed, and the new points
+    are added to the saved ones; an answer that adds nothing leaves the file
+    as it was (only its mtime moves, so it is not asked again)."""
+    since = datetime.now(UTC) - RECHECK
     jobs: list[tuple[Path, str, dict, str]] = []
-    for slug, m in markets(kinds):
+    again: dict[Path, list] = {}  # saved points of each file asked again
+    unreadable = 0
+    skipped: list[Path] = []  # event files that cannot be read
+    for slug, m in markets(kinds, skipped):
         tokens = json.loads(m.get("clobTokenIds") or "[]")
         if (m.get("sportsMarketType") or "moneyline") != "moneyline":
             tokens = tokens[:1]
+        closed = _time(m.get("closedTime"))
+        end = closed or _time(m.get("endDate"))
         for side, token in enumerate(tokens):
             path = OUT / "prices" / slug / f"{m['id']}_{side}.json.gz"
-            if not path.exists():
+            st = _stat(path)
+            if st is None:
                 jobs.append((path, token, m, slug))
+                continue
+            if end is None or end < since:
+                continue
+            opened = _saved_before(st, closed)
+            if not opened and st.st_size >= EMPTY_FILE_BYTES:
+                continue
+            old = _saved_history(path)
+            if old is None:
+                unreadable += 1
+                old = []
+            elif old and not opened:
+                continue
+            jobs.append((path, token, m, slug))
+            again[path] = old
     jobs.sort(key=_priority)
-    log.info("%d tokens to fetch in %d games", len(jobs), len({j[3] for j in jobs}))
+    log.info(
+        "%d tokens to fetch in %d games (%d saved before close, empty or "
+        "unreadable, asked again)",
+        len(jobs),
+        len({j[3] for j in jobs}),
+        len(again),
+    )
+    saved = still_empty = timeless = in_a_row = 0
+    failed = unreadable + len(skipped)
     for i, (path, token, m, _slug) in enumerate(jobs):
         start = _time(m.get("startDate")) or _time(m.get("createdAt"))
         end = _time(m.get("closedTime")) or _time(m.get("endDate"))
         if not start or not end:
+            timeless += 1
             continue
-        hist = price_history(session, token, start, end + timedelta(hours=1))
+        try:
+            hist = price_history(session, token, start, end + timedelta(hours=1))
+        except Refused:
+            raise
+        except ITEM_ERRORS as err:
+            failed += 1
+            in_a_row += 1
+            log.warning("prices: %s (%s) failed: %s", m["id"], path.name, err)
+            if in_a_row >= FAILURES_IN_A_ROW:
+                log.error("prices: %d tokens in a row failed: stopping", in_a_row)
+                return saved, failed, True
+            continue
+        in_a_row = 0
+        if path in again:
+            old = again[path]
+            merged = _merged(old, hist)
+            if len(merged) == len(old):
+                still_empty += 1
+                _touch(path)
+                continue
+            hist = merged
+            saved += 1
+        elif hist:
+            saved += 1
+        else:
+            failed += 1
         write_json(
             path,
             {"market": m["id"], "token": token, "source": PRICES, "history": hist},
         )
         if i % 500 == 0:
             log.info("prices: %d of %d tokens", i, len(jobs))
-    log.info("prices done")
+    log.info(
+        "prices done: %d saved, %d failed (%d unreadable), %d unchanged, "
+        "%d without a start or end time",
+        saved,
+        failed,
+        unreadable + len(skipped),
+        still_empty,
+        timeless,
+    )
+    return saved, failed, False
 
 
 def market_trades(session: requests.Session, condition: str) -> list[dict]:
@@ -342,22 +562,69 @@ def market_trades(session: requests.Session, condition: str) -> list[dict]:
             return rows
 
 
-def archive_trades(session: requests.Session, kinds: set[str] | None) -> None:
+def _trade_count(path: Path) -> int | None:
+    """The number of trades in a saved file; None when it cannot be read."""
+    try:
+        with gzip.open(path, "rt", newline="") as f:
+            return max(len(f.read().splitlines()) - 1, 0)
+    except UNREADABLE as err:
+        log.warning("%s: cannot be read (%s); fetched again", path, err)
+        return None
+
+
+def archive_trades(
+    session: requests.Session, kinds: set[str] | None
+) -> tuple[int, int, bool]:
     """Every fill (taker side once), newest first as served. Only time, side,
-    outcome, price and size are kept: no wallets or names."""
-    todo = markets(kinds)
+    outcome, price and size are kept: no wallets or names. Returns (saved,
+    failed, stopped early).
+
+    A file saved before its market closed is asked again once it has closed
+    (within RECHECK), and one with no trades once more by the next day's run
+    (TRADES_RECHECK); the new list replaces the file only when it is at least
+    as long."""
+    skipped: list[Path] = []  # event files that cannot be read
+    todo = markets(kinds, skipped)
     log.info("%d markets", len(todo))
+    now = datetime.now(UTC)
+    saved = still_empty = in_a_row = 0
+    failed = len(skipped)
     for i, (slug, m) in enumerate(todo):
         path = OUT / "trades" / slug / f"{m['id']}.csv.gz"
-        if path.exists() or not m.get("conditionId"):
+        if not m.get("conditionId"):
             continue
+        st = _stat(path)
+        old_rows = None  # the saved file's trades, when it is asked again
+        if st is not None:
+            closed = _time(m.get("closedTime"))
+            end = closed or _time(m.get("endDate"))
+            opened = _saved_before(st, closed) and closed >= now - RECHECK
+            small = st.st_size < EMPTY_FILE_BYTES
+            if not (opened or (small and end and end >= now - TRADES_RECHECK)):
+                continue
+            old_rows = _trade_count(path)
+            if old_rows is None:
+                failed += 1
+                old_rows = 0
+            elif old_rows and not opened:
+                continue
         try:
             rows = market_trades(session, m["conditionId"])
-        except (RuntimeError, requests.HTTPError) as err:
-            if isinstance(err, Refused):
-                raise
+        except Refused:
+            raise
+        except ITEM_ERRORS as err:
             # No file is written, so the next run tries this market again.
+            failed += 1
+            in_a_row += 1
             log.warning("trades: skipping %s for now: %s", m["id"], err)
+            if in_a_row >= FAILURES_IN_A_ROW:
+                log.error("trades: %d markets in a row failed: stopping", in_a_row)
+                return saved, failed, True
+            continue
+        in_a_row = 0
+        if old_rows is not None and (not rows or len(rows) < old_rows):
+            still_empty += 1
+            _touch(path)
             continue
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
@@ -366,9 +633,16 @@ def archive_trades(session: requests.Session, kinds: set[str] | None) -> None:
             w.writeheader()
             w.writerows(sorted(rows, key=lambda r: r["timestamp"] or 0))
         tmp.rename(path)
+        saved += 1
         if i % 50 == 0:
             log.info("trades: %d of %d markets", i, len(todo))
-    log.info("trades done")
+    log.info(
+        "trades done: %d saved, %d failed, %d asked again and unchanged",
+        saved,
+        failed,
+        still_empty,
+    )
+    return saved, failed, False
 
 
 def main() -> None:
@@ -396,16 +670,21 @@ def main() -> None:
     # "--kinds all" means every market type (trades default to moneylines).
     every = args.kinds == ["all"]
     kinds = set(args.kinds) if args.kinds and not every else None
+    outcome = None
     try:
         if args.step == "events":
-            find_events(session)
+            outcome = (*find_events(session), False)
         elif args.step == "prices":
-            archive_prices(session, kinds)
+            outcome = archive_prices(session, kinds)
         else:
-            archive_trades(session, None if every else kinds or {"moneyline"})
+            outcome = archive_trades(session, None if every else kinds or {"moneyline"})
     except Refused as err:
         log.error("stopped: %s", err)
         sys.exit(2)
+    if outcome:
+        saved, failed, stopped = outcome
+        if stopped or run_failed(saved, failed):
+            sys.exit(1)
 
 
 if __name__ == "__main__":

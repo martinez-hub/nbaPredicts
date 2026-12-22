@@ -30,8 +30,10 @@ import gc
 import json
 import sys
 import time
+from functools import partial
 from pathlib import Path
 
+import evalkit
 import numpy as np
 import pandas as pd
 
@@ -39,6 +41,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WORK = ROOT / "cache.nosync/kumo_tab"
 SEASONS = (2024, 2025, 2026)
 RNG = np.random.default_rng(0)
+paired = partial(evalkit.paired, rng=RNG)
 
 
 # --------------------------------------------------------------------------
@@ -308,7 +311,7 @@ def infer(
                         "p_home": p,
                     }
                 ).to_csv(path, index=False)
-                # Memory piled up across runs until the Mac swapped.
+                # Free each run's model: memory otherwise piles up across runs.
                 del model
                 gc.collect()
                 if device.type == "mps":
@@ -326,16 +329,6 @@ def infer(
 # --------------------------------------------------------------------------
 # score (this project's environment)
 # --------------------------------------------------------------------------
-
-
-def paired(y, a, b, n=2000):
-    """Mean Brier(a) - Brier(b) and its bootstrap 95% interval."""
-    d = (a - y) ** 2 - (b - y) ** 2
-    boots = d[RNG.integers(0, len(d), (n, len(d)))].mean(axis=1)
-    return [
-        round(float(d.mean()), 5),
-        *np.round(np.percentile(boots, [2.5, 97.5]), 5).tolist(),
-    ]
 
 
 def score() -> None:

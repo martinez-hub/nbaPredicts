@@ -25,11 +25,10 @@ slot (10:23, 12:41, 21:37 or 23:11 UTC).
 
 The package is built from the tip of the stack of open pull requests on
 [mit-ll-responsible-ai/equine](https://github.com/mit-ll-responsible-ai/equine),
-not from the last release. The open PRs #236 → #263 form a single linear
-stack on `main`, so the tip (`maint/python-311-syntax`) contains all of them.
-`equine_stack.json` records the PRs and commit; `pyproject.toml` pins the
-commit by SHA, because the stack's branches are force-pushed when rebased.
-To move to the newest tip:
+not from the last release. The open PRs form a linear stack on `main`;
+`equine_stack.json` records the PRs and commit and `pyproject.toml` pins the
+commit by SHA. The `equine-stack` workflow re-resolves the tip twice a day,
+re-locks, runs the tests and pushes the new pin only if they pass. By hand:
 
 ```bash
 GITHUB_TOKEN=$(gh auth token) uv run python scripts/equine_stack_tip.py --write
@@ -59,6 +58,7 @@ under `data/`, so a daily commit is a small text diff:
 | `data/stint_checks/` | one per final game whose play-by-play was read, and whether it matched |
 | `data/predictions/` | the last prediction published before each tip-off |
 | `data/player_predictions/` | the same for player stat lines |
+| `data/odds/` | one per final game: books, opening/closing win probability and spread, model-site probability |
 
 About 5% of 2012-16 games have a final score but no box score on ESPN; their
 team ratings use the score and that season's median pace, and their player

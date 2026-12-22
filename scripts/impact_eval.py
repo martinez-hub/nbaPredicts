@@ -13,8 +13,10 @@ recent average, then compares, walk-forward on 2023-24..2025-26:
 from __future__ import annotations
 
 import json
+from functools import partial
 from pathlib import Path
 
+import evalkit
 import numpy as np
 import pandas as pd
 from sklearn.linear_model import LogisticRegression
@@ -29,6 +31,7 @@ from nbapredicts.features import (
     pregame_availability,
     team_state,
 )
+from nbapredicts.impact import IMPACT_FEATURES as IMPACT
 from nbapredicts.impact import monthly_ratings, pregame_impact
 from nbapredicts.injury_history import load_history
 from nbapredicts.stack import STACK_CONFIG, Stage1, market_logit, out_of_fold_stage1
@@ -36,16 +39,7 @@ from nbapredicts.winner import WinnerConfig, fit
 
 ROOT = Path(__file__).resolve().parents[1]
 RNG = np.random.default_rng(0)
-IMPACT = ["impact_diff", "impact_delta_home", "impact_delta_away"]
-
-
-def paired(y, a, b, n=2000):
-    d = (a - y) ** 2 - (b - y) ** 2
-    boots = d[RNG.integers(0, len(d), (n, len(d)))].mean(axis=1)
-    return [
-        round(float(d.mean()), 5),
-        *np.round(np.percentile(boots, [2.5, 97.5]), 5).tolist(),
-    ]
+paired = partial(evalkit.paired, rng=RNG)
 
 
 def add_impact(feats: pd.DataFrame, imp: pd.DataFrame) -> pd.DataFrame:

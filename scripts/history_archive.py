@@ -34,6 +34,9 @@ from pathlib import Path
 
 import requests
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from archive_io import retry_after  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data_local" / "history"
 USER_AGENT = "research-client/1.0"
@@ -234,7 +237,7 @@ def wikidata_rows(s: requests.Session, query: str) -> list[dict] | None:
             log.error("wikidata refused (%d): stopping", resp.status_code)
             sys.exit(2)
         if resp.status_code in (429, 500, 502, 503, 504):
-            wait = float(resp.headers.get("Retry-After") or wait)
+            wait = retry_after(resp, wait)
             log.warning(
                 "wikidata: %d, waiting %.0fs (try %d)",
                 resp.status_code,
