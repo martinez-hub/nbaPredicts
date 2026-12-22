@@ -19,7 +19,8 @@ from typing import Any
 import pandas as pd
 import requests
 
-from .collect import EASTERN, USER_AGENT
+from .archive_io import USER_AGENT
+from .collect import EASTERN
 
 log = logging.getLogger(__name__)
 

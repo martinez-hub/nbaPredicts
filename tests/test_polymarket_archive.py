@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import sys
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -161,7 +162,7 @@ def _serve(pa, monkeypatch, todo: list) -> None:
 def pm(pa, tmp_path, monkeypatch):
     monkeypatch.setattr(pa, "OUT", tmp_path / "polymarket")
     pa.OUT.mkdir()
-    monkeypatch.setattr(pa.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
     return pa
 
 
@@ -211,7 +212,7 @@ def test_trades_stop_after_failures_in_a_row(pm, monkeypatch):
     _serve(pm, monkeypatch, todo)
     session = StubSession(lambda method, url, params: answer(410))
     assert _run(pm, monkeypatch, session, "trades", "--kinds", "all") == 1
-    assert len(session.calls) < 30
+    assert len(session.calls) == pm.FAILURES_IN_A_ROW == 10
 
 
 class Prices:
@@ -277,7 +278,20 @@ def test_prices_stop_after_failures_in_a_row(pm, monkeypatch):
     monkeypatch.setattr(pm, "price_history", prices)
     session = StubSession(lambda *a: AssertionError("no network"))
     assert _run(pm, monkeypatch, session, "prices") == 1
-    assert len(prices.asked) < 30
+    assert len(prices.asked) == pm.FAILURES_IN_A_ROW == 10
+
+
+def test_a_saved_token_starts_the_failure_count_again(pm, monkeypatch):
+    todo = [(SLUG, _market(i, NOW)) for i in range(30)]
+    _serve(pm, monkeypatch, todo)
+    point = [{"t": 1, "p": 0.5, "r": 60}]
+    # Nine failures, one saved, nine failures, one saved, ...
+    fail = {f"t{i}" for i in range(30) if i % 10 != 9}
+    prices = Prices({f"t{i}": point for i in range(30)}, fail=fail)
+    monkeypatch.setattr(pm, "price_history", prices)
+    session = StubSession(lambda *a: AssertionError("no network"))
+    assert _run(pm, monkeypatch, session, "prices") == 1  # 27 failed, 3 saved
+    assert len(prices.asked) == 30
 
 
 def test_markets_without_times_are_counted(pm, monkeypatch, caplog):

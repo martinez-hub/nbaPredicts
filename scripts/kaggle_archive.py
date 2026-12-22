@@ -29,8 +29,7 @@ from pathlib import Path
 
 import requests
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from archive_io import atomic_write_text  # noqa: E402
+from nbapredicts.archive_io import USER_AGENT, atomic_write_text
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data_local" / "kaggle"
@@ -53,7 +52,7 @@ log = logging.getLogger("kaggle_archive")
 
 def session() -> requests.Session:
     s = requests.Session()
-    s.headers["User-Agent"] = "research-client/1.0"
+    s.headers["User-Agent"] = USER_AGENT
     token = os.environ.get("KAGGLE_API_TOKEN")
     path = Path.home() / ".kaggle" / "access_token"
     if not token and path.exists():

@@ -34,7 +34,8 @@ from urllib.parse import urlparse
 import pandas as pd
 import requests
 
-from .collect import EASTERN, USER_AGENT, Store
+from .archive_io import USER_AGENT
+from .collect import EASTERN, Store
 from .espn import ESPNClient
 from .text_log import log_text
 

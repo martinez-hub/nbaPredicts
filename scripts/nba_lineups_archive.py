@@ -35,15 +35,17 @@ from pathlib import Path
 import pandas as pd
 import requests
 
+from nbapredicts.archive_io import (
+    USER_AGENT,
+    atomic_write_bytes,
+    atomic_write_text,
+    run_failed,
+)
 from nbapredicts.collect import Store
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from archive_io import atomic_write_bytes, atomic_write_text, run_failed  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data_local" / "nba_lineups"
 URL = "https://stats.nba.com/js/data/leaders/00_daily_lineups_{day}.json"
-USER_AGENT = "research-client/1.0"
 PAUSE = 1.0
 MISSING_AFTER = timedelta(days=7)  # "no file" for a day this old is final
 

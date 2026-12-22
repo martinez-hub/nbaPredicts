@@ -185,11 +185,11 @@ def test_logger_on_a_full_disk_alerts_once_and_remembers(tmp_path, monkeypatch):
 
 
 def test_every_client_sends_the_same_plain_user_agent():
-    from nbapredicts import collect, injuries, injury_history
+    from nbapredicts import archive_io, collect, injuries, injury_history
 
-    assert collect.USER_AGENT == "research-client/1.0"
-    assert live.USER_AGENT == injury_history.USER_AGENT == collect.USER_AGENT
-    assert injuries._HEADERS == {"User-Agent": collect.USER_AGENT}
+    assert archive_io.USER_AGENT == "research-client/1.0"
+    assert live.USER_AGENT == injury_history.USER_AGENT == archive_io.USER_AGENT
+    assert injuries._HEADERS == {"User-Agent": archive_io.USER_AGENT}
     assert live.EASTERN == collect.EASTERN == "America/New_York"
 
 

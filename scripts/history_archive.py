@@ -34,18 +34,17 @@ from pathlib import Path
 
 import requests
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from archive_io import retry_after  # noqa: E402
+from nbapredicts.archive_io import (
+    USER_AGENT,
+    WIKIMEDIA_USER_AGENT,
+    GaveUp,
+    Refused,
+    atomic_write_text,
+    fetch,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data_local" / "history"
-USER_AGENT = "research-client/1.0"
-# Wikimedia asks clients to name a contact in the User-Agent (and limits the
-# ones that don't more tightly); the project's page is the contact.
-WIKIMEDIA_USER_AGENT = (
-    "nbaPredicts-research/1.0 (https://github.com/martinez-hub/nbaPredicts) "
-    f"python-requests/{requests.__version__}"
-)
 
 log = logging.getLogger("history_archive")
 
@@ -215,48 +214,35 @@ SELECT ?s ?sLabel ?start ?end ?winner ?winnerLabel WHERE {
 }
 
 
+def _bindings(resp: requests.Response) -> list[dict]:
+    # The service can cut a large answer off mid-stream and still answer
+    # 200; the JSON then does not parse, and fetch asks again.
+    resp.raise_for_status()
+    return resp.json()["results"]["bindings"]
+
+
 def wikidata_rows(s: requests.Session, query: str) -> list[dict] | None:
     """One query's rows, or None if no whole answer came back in 4 tries."""
-    for attempt in range(4):
-        wait = 30 * (attempt + 1)
-        try:
-            resp = s.get(
-                SPARQL,
-                params={"query": query},
-                headers={
-                    "Accept": "application/sparql-results+json",
-                    "User-Agent": WIKIMEDIA_USER_AGENT,
-                },
-                timeout=120,
-            )
-        except requests.RequestException as err:
-            log.warning("wikidata: %s (try %d)", err, attempt + 1)
-            time.sleep(wait)
-            continue
-        if resp.status_code in (401, 403):
-            log.error("wikidata refused (%d): stopping", resp.status_code)
-            sys.exit(2)
-        if resp.status_code in (429, 500, 502, 503, 504):
-            wait = retry_after(resp, wait)
-            log.warning(
-                "wikidata: %d, waiting %.0fs (try %d)",
-                resp.status_code,
-                wait,
-                attempt + 1,
-            )
-            time.sleep(wait)
-            continue
-        resp.raise_for_status()
-        try:
-            bindings = resp.json()["results"]["bindings"]
-        except ValueError:
-            # The service can cut a large answer off mid-stream and still
-            # answer 200; the JSON then does not parse.
-            log.warning("wikidata: answer cut off (try %d)", attempt + 1)
-            time.sleep(wait)
-            continue
-        return [{k: v["value"] for k, v in b.items()} for b in bindings]
-    return None
+    try:
+        bindings = fetch(
+            s,
+            SPARQL,
+            tries=4,
+            wait=30,
+            timeout=120,
+            parse=_bindings,
+            params={"query": query},
+            headers={
+                "Accept": "application/sparql-results+json",
+                "User-Agent": WIKIMEDIA_USER_AGENT,
+            },
+        )
+    except Refused as err:
+        log.error("wikidata refused (%s): stopping", err)
+        sys.exit(2)
+    except GaveUp:
+        return None
+    return [{k: v["value"] for k, v in b.items()} for b in bindings]
 
 
 def wikidata(s: requests.Session, refresh: bool = False) -> None:
@@ -274,9 +260,7 @@ def wikidata(s: requests.Session, refresh: bool = False) -> None:
             failed.append(name)
         else:
             dest.parent.mkdir(parents=True, exist_ok=True)
-            tmp = dest.with_suffix(".tmp")
-            tmp.write_text(json.dumps(rows))
-            tmp.rename(dest)
+            atomic_write_text(dest, json.dumps(rows))
             log.info("wikidata %s: %d rows", name, len(rows))
         time.sleep(5)
     if failed:

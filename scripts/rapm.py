@@ -36,6 +36,7 @@ import evalkit
 import numpy as np
 import pandas as pd
 
+from nbapredicts.archive_io import write_json_gz
 from nbapredicts.stints import SUB, compact, game_stints
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -89,13 +90,7 @@ def fetch(smoke: bool, workers: int) -> None:
                 if p.get("type", {}).get("id") == SUB and len(p["participants"]) == 2:
                     raw_checks.append((gid, p["text"]))
                     break
-        out = compact(data)
-        path = pbp_path(gid)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        with gzip.open(tmp, "wt") as f:
-            json.dump(out, f, separators=(",", ":"))
-        tmp.replace(path)
+        write_json_gz(pbp_path(gid), compact(data), separators=(",", ":"))
         return gid
 
     failed = []

@@ -45,6 +45,7 @@ records the miss.
 from __future__ import annotations
 
 import fcntl
+import importlib.util
 import json
 import os
 import shutil
@@ -53,8 +54,11 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from archive_io import atomic_write_text  # noqa: E402
+# launchd's PYTHONPATH names src/; without it the refresh must still start
+# and report, so it finds the package next to this script.
+if importlib.util.find_spec("nbapredicts") is None:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from nbapredicts.archive_io import atomic_write_text  # noqa: E402
 
 ROOT = Path("/Volumes/ExtremeSSD/nbaPredicts")
 LOCK = Path.home() / ".local/share/nbapredicts/refresh.lock"

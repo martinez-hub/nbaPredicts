@@ -39,6 +39,8 @@ from pathlib import Path
 import pandas as pd
 import requests
 
+from nbapredicts.archive_io import atomic_write_bytes
+
 ROOT = Path(__file__).resolve().parents[1]
 RAW = ROOT / "cache.nosync/text_history"
 OUT = ROOT / "data_local/text_history"
@@ -134,9 +136,7 @@ def fetch(workers: int) -> None:
             body = gzip.decompress(body)
         path = raw_path(source, ts)
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_bytes(gzip.compress(body))
-        tmp.replace(path)
+        atomic_write_bytes(path, gzip.compress(body))
         time.sleep(1.5)  # be polite to the Wayback Machine
 
     failed = 0

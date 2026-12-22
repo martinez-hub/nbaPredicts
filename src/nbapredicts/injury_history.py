@@ -24,7 +24,8 @@ from pathlib import Path
 import pandas as pd
 import requests
 
-from .collect import EASTERN, USER_AGENT, current_season
+from .archive_io import USER_AGENT
+from .collect import EASTERN, current_season
 from .injuries import REPORT_CUTOFF
 
 log = logging.getLogger(__name__)

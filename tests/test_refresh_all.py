@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -366,6 +367,25 @@ def test_the_summary_keeps_300_characters_of_the_last_line(ra, notes, steps, cap
     ra.main()
     (line,) = [x for x in capsys.readouterr().out.splitlines() if " one: " in x]
     assert "x" * 300 in line and "x" * 301 not in line
+
+
+def test_starts_without_src_on_the_path():
+    # -I ignores PYTHONPATH and -S skips site-packages (and so any installed
+    # copy of the package): only the script can put its own src/ on the path.
+    code = (
+        "import importlib.util, sys\n"
+        "spec = importlib.util.spec_from_file_location('refresh_all', sys.argv[1])\n"
+        "spec.loader.exec_module(importlib.util.module_from_spec(spec))\n"
+        "print(sys.modules['nbapredicts.archive_io'].__file__)\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-I", "-S", "-c", code, str(SCRIPT)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    src = SCRIPT.parents[1] / "src" / "nbapredicts" / "archive_io.py"
+    assert done.stdout.strip() == str(src)
 
 
 def test_polymarket_busy_matches_only_the_archive_script(ra, monkeypatch):
