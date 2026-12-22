@@ -3,9 +3,9 @@ name: daily
 # Collect last night's box scores, retrain the EQUINE winner model, forecast
 # the next slate with TimesFM, commit the data, and redeploy the JSON to Pages.
 on:
-  # GitHub delays or drops scheduled runs under load (the first 21:30 run
-  # never fired), most often near the top of the hour. Every run is
-  # idempotent, so each slot has a later backup and minutes are off-peak.
+  # GitHub delays or drops scheduled runs under load, most often near the
+  # top of the hour. Every run is idempotent, so each slot has a later
+  # backup and minutes are off-peak.
   schedule:
     - cron: "23 10 * * *" # 10:23 UTC (6:23 EDT / 5:23 EST): every game of the night is final
     - cron: "41 12 * * *" # backup for the morning run
@@ -18,10 +18,7 @@ on:
         type: boolean
         default: false
 
-permissions:
-  contents: write
-  pages: write
-  id-token: write
+permissions: {}
 
 concurrency:
   group: daily
@@ -31,12 +28,18 @@ jobs:
   update:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    # Runs EQUINE pinned to unmerged upstream branches, so no Pages write or
+    # OIDC rights here. Pushing the data commit needs contents: write, and
+    # configure-pages reads the Pages site (GET /pages needs pages: read).
+    permissions:
+      contents: write
+      pages: read
     env:
       TQDM_DISABLE: "1" # EQUINE's per-epoch progress bars
     steps:
       - uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@v10.2.0
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
           enable-cache: true
 
@@ -49,19 +52,67 @@ jobs:
           path: ~/.cache/huggingface
           key: hf-timesfm-2.5-200m-pytorch
 
+      # The injury-history release copy (injury_history.load_release): past
+      # seasons are downloaded once and kept, the last two are downloaded
+      # again when over six hours old. Restoring the last saved copy skips
+      # the past-season downloads. Cache entries are immutable: the first
+      # successful run of a UTC day saves that day's entry, later runs that
+      # day restore it, and restore-keys gives a new day's first run the
+      # newest earlier entry.
+      - name: UTC date for the cache key
+        id: today
+        run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the injury-history release
+        uses: actions/cache@v6
+        with:
+          path: cache.nosync/injury_release
+          key: injury-release-${{ steps.today.outputs.date }}
+          restore-keys: injury-release-
+
       - name: Run the daily pipeline
         run: uv run --frozen nbapredicts --cache "$RUNNER_TEMP/espn" daily
 
       # The backtest takes several minutes: Monday mornings, on request, or
-      # whenever its output is missing.
+      # whenever its output is missing. GitHub drops scheduled slots and
+      # dispatched runs carry no schedule, so it also runs on a morning run
+      # (the 10:23 or 12:41 slot, or a dispatch before 15:00 UTC) when its
+      # output is more than 6.9 days old. 6.9 days from a Monday-morning run
+      # falls after Sunday's runs and before the next Monday's 12:41 slot.
+      # A failure on that path only warns and restores the committed file, so
+      # the day's data commit still goes ahead; a backtest that keeps failing
+      # is retried on the morning runs only, not on every run.
       - name: Backtest
         env:
           REQUESTED: ${{ inputs.backtest }}
           SCHEDULE: ${{ github.event.schedule }}
+          EVENT: ${{ github.event_name }}
         run: |
+          stale=$(python3 -c '
+          import json, sys
+          from datetime import datetime, timezone
+          try:
+              with open(sys.argv[1]) as f:
+                  stamp = json.load(f)["generated_at"]
+              made = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")
+              age = datetime.now(timezone.utc) - made.replace(tzinfo=timezone.utc)
+              print("true" if age.total_seconds() > 6.9 * 86400 else "false")
+          except Exception:
+              print("true")
+          ' site/data/backtest.json)
+          morning=false
+          case "$SCHEDULE" in "23 10 * * *" | "41 12 * * *") morning=true ;; esac
+          if [ "$EVENT" = "workflow_dispatch" ] && [ "$(date -u +%H)" -lt 15 ]; then
+            morning=true
+          fi
           if [ "$REQUESTED" = "true" ] || [ ! -f site/data/backtest.json ] ||
              { [ "$SCHEDULE" = "23 10 * * *" ] && [ "$(date -u +%u)" = "1" ]; }; then
             uv run --frozen nbapredicts --cache "$RUNNER_TEMP/espn" backtest
+          elif [ "$stale" = "true" ] && [ "$morning" = "true" ]; then
+            if ! uv run --frozen nbapredicts --cache "$RUNNER_TEMP/espn" backtest; then
+              git checkout -- site/data/backtest.json
+              echo "::warning::the weekly backtest failed; site/data/backtest.json left as committed"
+            fi
           else
             echo "skipping the backtest today"
           fi
@@ -94,6 +145,9 @@ jobs:
   deploy:
     needs: update
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -101,6 +155,6 @@ jobs:
       - id: deployment
         uses: actions/deploy-pages@v5
         with:
-          # GitHub Pages has stalled at "updating_pages" for over the default
-          # ten minutes (2026-11-05); the next run published fine.
+          # A Pages deployment can stay at "updating_pages" for longer than
+          # the default ten minutes.
           timeout: 1800000
