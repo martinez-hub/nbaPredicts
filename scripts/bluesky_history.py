@@ -25,6 +25,9 @@ import requests
 
 from nbapredicts.live import BLUESKY, BLUESKY_ACCOUNTS, USER_AGENT, bluesky_posts
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from archive_io import retry_after  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data_local" / "history" / "bluesky"
 PAUSE = 0.5  # seconds between requests; the public API allows far more
@@ -50,7 +53,7 @@ def get_page(s: requests.Session, handle: str, cursor: str | None) -> dict:
         if resp.status_code in (401, 403):
             log.error("refused (%d) for %s: stopping", resp.status_code, handle)
             sys.exit(2)
-        wait = float(resp.headers.get("Retry-After") or 10 * (attempt + 1))
+        wait = retry_after(resp, 10 * (attempt + 1))
         log.warning("%s: %d, waiting %.0fs", handle, resp.status_code, wait)
         time.sleep(wait)
     raise RuntimeError(f"{handle}: no answer after 5 tries")

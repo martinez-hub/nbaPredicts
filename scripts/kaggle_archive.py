@@ -29,6 +29,9 @@ from pathlib import Path
 
 import requests
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from archive_io import atomic_write_text  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data_local" / "kaggle"
 API = "https://www.kaggle.com/api/v1"
@@ -66,6 +69,18 @@ def session() -> requests.Session:
     sys.exit("No Kaggle token: ~/.kaggle/access_token or ~/.kaggle/kaggle.json")
 
 
+def read_stamp(path: Path) -> dict | None:
+    """The saved version stamp, or None when there is none or it cannot be
+    read (a cut-off write), so the dataset is fetched again."""
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError) as err:
+        log.warning("%s: unreadable (%s); fetching again", path, err)
+        return None
+
+
 def archive(s: requests.Session, ref: str, licence: str) -> None:
     info = s.get(f"{API}/datasets/view/{ref}", timeout=60)
     info.raise_for_status()
@@ -77,7 +92,7 @@ def archive(s: requests.Session, ref: str, licence: str) -> None:
     folder = OUT / ref.replace("/", "__")
     stamp_path = folder / "kaggle_version.json"
     stamp = {"lastUpdated": meta.get("lastUpdated"), "licence": name}
-    if stamp_path.exists() and json.loads(stamp_path.read_text()) == stamp:
+    if read_stamp(stamp_path) == stamp:
         log.info("%s: up to date (%s)", ref, stamp["lastUpdated"])
         return
     folder.mkdir(parents=True, exist_ok=True)
@@ -93,7 +108,7 @@ def archive(s: requests.Session, ref: str, licence: str) -> None:
         z.extractall(folder / "files")
         n = len(z.namelist())
     zip_path.unlink()
-    stamp_path.write_text(json.dumps(stamp))
+    atomic_write_text(stamp_path, json.dumps(stamp))
     log.info("%s: %d files (%s, updated %s)", ref, n, name, stamp["lastUpdated"])
 
 
