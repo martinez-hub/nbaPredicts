@@ -17,8 +17,9 @@ collects the night's box scores, retrains, forecasts the next three days of
 games, commits the data and redeploys `site/` to GitHub Pages, where the
 website reads `/nbaPredicts/data/latest.json`. GitHub's scheduler can run it
 hours late, so a LaunchAgent on the owner's Mac (`scripts/launchd/`) also
-starts it at 6:45 AM, 5:50 PM and 7:15 PM ET unless a run started in the
-previous 75 minutes.
+starts it at 6:45 AM, 5:50 PM and 7:15 PM ET unless a run is queued or
+running, or started since 10 minutes before the workflow's most recent cron
+slot (10:23, 12:41, 21:37 or 23:11 UTC).
 
 ## EQUINE version
 
