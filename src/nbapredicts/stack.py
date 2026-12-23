@@ -12,6 +12,9 @@ of the closing line on 2023-24..2025-26; given the line alone it matches it.
 Everything the features know is already in the closing line (their stacked
 weight is about -0.06), so the line is what makes this model good, and the
 place left to gain is information the line does not have yet.
+
+``ExpectedLineWinner`` is the same head for a game with no line posted: its one
+input is the line to expect from the teams' earlier lines (line_memory.py).
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ import pandas as pd
 from sklearn.linear_model import LogisticRegression
 
 from .features import FEATURES
+from .line_memory import log_odds as market_logit
 from .winner import WinnerConfig, WinnerModel, fit
 
 STACK_INPUTS = ["mkt", "s1"]
@@ -44,11 +48,6 @@ STACK_CONFIG = WinnerConfig(
     mirror=False,
     encoder="mlp",
 )
-
-
-def market_logit(p: pd.Series | np.ndarray) -> np.ndarray:
-    p = np.clip(np.asarray(p, dtype=float), 1e-4, 1 - 1e-4)
-    return np.log(p / (1 - p))
 
 
 @dataclass
@@ -117,3 +116,32 @@ class StackedWinner:
         x["mkt"] = market_logit(p_market)
         x["s1"] = self.stage1.logit(x)
         return self.head.predict(x)
+
+
+# In training the result of one game is mostly luck and its closing line is not,
+# so the head learns from a mix of the two: this share of it is the line.
+LINE_SHARE = 0.8
+
+
+@dataclass
+class ExpectedLineWinner:
+    head: WinnerModel
+
+    @classmethod
+    def fit(
+        cls, train: pd.DataFrame, config: WinnerConfig = STACK_CONFIG
+    ) -> ExpectedLineWinner:
+        """``train`` needs ``expected_line``, ``p_close``, ``home_win``, ``start``."""
+        train = train.dropna(subset=["expected_line", "p_close", "home_win"])
+        chance = LINE_SHARE * train["p_close"] + (1 - LINE_SHARE) * train["home_win"]
+        return cls(
+            fit(
+                train.assign(chance=chance),
+                config,
+                features=["expected_line"],
+                target="chance",
+            )
+        )
+
+    def predict(self, df: pd.DataFrame) -> pd.DataFrame:
+        return self.head.predict(df)

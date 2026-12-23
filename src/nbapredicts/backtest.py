@@ -25,7 +25,8 @@ from .forecast import (
     backtest_player_lines,
     backtest_team_points,
 )
-from .stack import StackedWinner
+from .line_memory import ROSTER, expected_line
+from .stack import ExpectedLineWinner, StackedWinner
 from .winner import WinnerConfig, fit
 
 log = logging.getLogger(__name__)
@@ -83,11 +84,15 @@ def backtest_winner(
     features: list[str] | None = None,
 ) -> dict[str, Any]:
     """Walk-forward winner metrics; with ``odds``, also the closing line and the
-    market-anchored EQUINE, every model scored on the same games."""
+    market-anchored EQUINE, every model scored on the same games. With the
+    roster columns too, also the pick made before a game has a line of its own."""
     finals = feats.dropna(subset=["home_win"])
     finals = finals[finals["season"] > FIRST_SEASON]  # first season warms up state
     if odds is not None:
         finals = finals.merge(odds[["game_id", "p_close"]], on="game_id", how="inner")
+        if set(ROSTER) <= set(finals):
+            lines = finals.set_index("game_id")["p_close"]
+            finals["expected_line"] = expected_line(finals, lines)
     seasons, pooled, pooled_stack = [], [], []
     for season in test_seasons:
         train = finals[finals["season"] < season]
@@ -129,6 +134,9 @@ def backtest_winner(
                 **models,
             }
             pooled_stack.append(pd.DataFrame({"y": y, "p": p_stack}))
+            if "expected_line" in finals and test["expected_line"].notna().all():
+                early = ExpectedLineWinner.fit(train).predict(test)
+                models["equine_early"] = early["p_home"].to_numpy()
         seasons.append(
             {
                 "season": int(season),

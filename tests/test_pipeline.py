@@ -1049,3 +1049,33 @@ def test_model_features_fill_a_missing_pace_from_earlier_games():
     pd.testing.assert_frame_equal(
         changed.loc[upto, MODEL_FEATURES], base.loc[upto, MODEL_FEATURES]
     )
+
+
+def test_known_lines_prefer_todays_line_and_keep_finished_games():
+    from nbapredicts.pipeline import known_lines
+
+    odds = pd.DataFrame({"game_id": ["1", "2", "2"], "p_close": [0.6, 0.3, 0.35]})
+    lines = known_lines(odds, {"2": {"p_market": 0.4}, "3": {"p_market": 0.7}})
+    assert lines.to_dict() == {"1": 0.6, "2": 0.4, "3": 0.7}
+    assert known_lines(odds, {}).to_dict() == {"1": 0.6, "2": 0.35}
+
+
+def test_only_games_without_a_line_and_with_an_expected_one_get_the_early_pick():
+    from nbapredicts.pipeline import picks_without_a_line
+
+    rng = np.random.default_rng(1)
+    n = 400
+    logit = rng.normal(size=n)
+    train = pd.DataFrame(
+        {
+            "start": pd.date_range("2024-01-01", periods=n, freq="h", tz="UTC"),
+            "expected_line": logit,
+            "p_close": 1 / (1 + np.exp(-logit)),
+            "home_win": (rng.random(n) < 1 / (1 + np.exp(-logit))).astype(int),
+        }
+    )
+    up = pd.DataFrame({"expected_line": [1.5, 1.5, np.nan, -1.5]})
+    picks = picks_without_a_line(train, up, np.array([True, False, False, False]))
+    assert picks.index.tolist() == [1, 3]
+    assert picks[1] > 0.5 > picks[3]
+    assert picks_without_a_line(train, up, np.ones(4, dtype=bool)).empty

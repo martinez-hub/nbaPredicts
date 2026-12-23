@@ -57,8 +57,9 @@ from .impact import (
 )
 from .injuries import combine, official_injuries
 from .injury_history import load_history, missing_recent_days
+from .line_memory import expected_line
 from .market import fetch_odds
-from .stack import StackedWinner
+from .stack import ExpectedLineWinner, StackedWinner
 from .stints import fetch_plays
 from .stints import update as update_stints
 from .winner import WinnerConfig, WinnerModel, fit
@@ -607,6 +608,27 @@ def model_features(
     return state, apply_impact(feats, impact)
 
 
+def known_lines(odds: pd.DataFrame, market: dict[str, dict]) -> pd.Series:
+    """Home win chance by game id: closing lines of finished games, today's of
+    upcoming ones."""
+    closing = odds.drop_duplicates("game_id", keep="last").set_index("game_id")
+    today = {gid: line["p_market"] for gid, line in market.items()}
+    lines = pd.concat([closing["p_close"], pd.Series(today, dtype=float)])
+    return lines[~lines.index.duplicated(keep="last")]
+
+
+def picks_without_a_line(
+    train: pd.DataFrame, up: pd.DataFrame, has_line: np.ndarray
+) -> pd.Series:
+    """Home win chance of the games in ``up`` with no line posted, from the lines
+    their teams had before (``expected_line``). No entry for a game whose teams
+    have too few."""
+    todo = up[~has_line & up["expected_line"].notna().to_numpy()]
+    if todo.empty:
+        return pd.Series(dtype=float)
+    return ExpectedLineWinner.fit(train).predict(todo)["p_home"]
+
+
 def winner_info(
     cfg: WinnerConfig,
     trained_on: int,
@@ -720,6 +742,9 @@ def daily(
         rosters=rosters,
     )
 
+    odds = store.load("odds")
+    feats["expected_line"] = expected_line(feats, known_lines(odds, market))
+
     train = feats[(feats["status"] == "final") & (feats["season"] > FIRST_SEASON)]
     wm = fit(train, config, features=MODEL_FEATURES)
     wm.save(root / "models")
@@ -727,18 +752,22 @@ def daily(
     up = feats[feats["game_id"].isin(upcoming_ids)].reset_index(drop=True)
     winner = pd.concat([up, wm.predict(up)], axis=1)
     # Market-anchored EQUINE (see stack.py): used wherever a line is posted;
-    # the features-only model above stays the fallback and supplies novelty.
-    odds = store.load("odds")
+    # the features-only model above supplies novelty and p_model, and is the
+    # fallback where neither this game nor its teams' earlier ones have a line.
     stack_train = train.merge(odds[["game_id", "p_close"]], on="game_id", how="inner")
     stacked = StackedWinner.fit(stack_train, features=MODEL_FEATURES)
     p_line = up["game_id"].map(lambda g: market.get(g, {}).get("p_market"))
     has_line = p_line.notna().to_numpy()
     winner["p_model"] = winner["p_home"]
     winner["uses_line"] = has_line
+    winner["basis"] = np.where(has_line, "line", "form")
     if has_line.any():
         p_stack = stacked.predict(up[has_line], p_line[has_line].astype(float))
         winner.loc[has_line, "p_home"] = p_stack["p_home"].to_numpy()
-    log.info("winner: %d of %d games use the betting line", has_line.sum(), len(up))
+    early = picks_without_a_line(stack_train, up, has_line)
+    winner.loc[early.index, "p_home"] = early
+    winner.loc[early.index, "basis"] = "earlier lines"
+    log.info("winner: picks by basis %s", winner["basis"].value_counts().to_dict())
 
     # The point head's own deciles give the intervals (better calibrated in
     # the 2025-26 backtest than the separate quantile head), and that head is
@@ -849,6 +878,9 @@ def daily(
                 "p_home": r.p_home,
                 "p_model": r.p_model,
                 "uses_line": bool(r.uses_line),
+                # what p_home rests on: this game's line, the teams' earlier
+                # lines, or the game features alone
+                "basis": r.basis,
                 "novelty": r.novelty,
                 "market": market.get(r.game_id),
                 "elo": {"home": r.home_elo, "away": r.away_elo},

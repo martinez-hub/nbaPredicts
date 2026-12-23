@@ -539,6 +539,38 @@ fails for one without. On the page, the rare-matchup flag (novelty 0.9 or
 more) now comes from this model: about 11% of games either way, but the two
 models agree on only 40-45% of the flagged games.
 
+## Before a game has a line: the teams' earlier lines
+
+A game's own line is often posted only the day before, or the same day. Until then the
+pick came from the features-only model. But the lines of the two teams' *earlier* games
+already say how strong the market thinks they are. `nbapredicts.line_memory` turns them
+into the line to expect: a time-weighted ridge regression of past closing log-odds on home
+court and team strength (half-life 5 days), with the effect of who was out and who was
+tired taken off the earlier lines and put back for the game at hand. Its settings were
+chosen by how close it comes to the actual closing line on 2018-19..2022-23, without
+reading a result; it explains about 90% of the closing log-odds' variance there.
+
+`ExpectedLineWinner` is the stack's EQUINE head on that one input. It learns from a mix of
+80% closing line and 20% result, since one result is mostly luck. The arm was chosen from
+about 17 on 2018-19..2022-23, and the rules for accepting it were fixed before the seasons
+below were scored. Mean over three seeds, all three seasons and the 435 games of 2026-27 to
+2026-12-21, on the injury report of game day:
+
+| Brier | 2023-24 | 2024-25 | 2025-26 | pooled (95% interval) | 2026-27 to date |
+|---|---|---|---|---|---|
+| Earlier lines minus features only | -0.0026 | -0.0009 | -0.0025 | -0.0020 (-0.0036, -0.0005) | -0.0077 (-0.0136, -0.0020) |
+| ... with the lines one day older | -0.0024 | -0.0010 | -0.0022 | -0.0019 (-0.0035, -0.0003) | -0.0085 (-0.0145, -0.0026) |
+
+Pooled Brier 0.2022 against 0.2042 for the features-only model, 0.2037 for the opening
+line and 0.1993 for the closing line. The difference from the opening line, -0.0015, is
+within chance (-0.0034, +0.0005), and the model reads a later injury report than the
+opening line did, so this is not evidence of beating it. Next to the features, the earlier
+lines did better alone than as a 29th input or stacked with a feature model; shuffling the
+lines among a day's games removes the gain (Brier 0.245).
+
+Deployed for games with no line posted. The features-only model still supplies novelty and
+`p_model`, and the pick when a team has no earlier lines.
+
 ## Where this leaves "beating the market"
 
 Matching the closing line is achieved; beating it, or the opening line, is

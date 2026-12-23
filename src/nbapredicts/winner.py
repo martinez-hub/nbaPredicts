@@ -63,8 +63,11 @@ def home_side(df: pd.DataFrame) -> pd.Series:
     return 1.0 - df["neutral"].astype(float)
 
 
-def mirrored(df: pd.DataFrame, features: list[str]) -> pd.DataFrame:
-    """The same games seen from the away team's side, label flipped."""
+def mirrored(
+    df: pd.DataFrame, features: list[str], target: str | None = None
+) -> pd.DataFrame:
+    """The same games seen from the away team's side, label (and ``target``, a
+    column of home win chances) flipped."""
     out = df.copy()
     partner = {a: b for pair in MIRROR_PAIRS for a, b in (pair, pair[::-1])}
     for f in features:
@@ -74,8 +77,9 @@ def mirrored(df: pd.DataFrame, features: list[str]) -> pd.DataFrame:
         elif rule == "swap":
             out[f] = df[partner[f]]
     out["home_side"] = -home_side(df)
-    if "home_win" in df:
-        out["home_win"] = 1 - df["home_win"]
+    for column in ("home_win", target):
+        if column in df:
+            out[column] = 1 - df[column]
     return out
 
 
@@ -252,8 +256,15 @@ def fit(
     train: pd.DataFrame,
     config: WinnerConfig | None = None,
     features: list[str] | None = None,
+    target: str | None = None,
 ) -> WinnerModel:
-    """Fit on final games in ``train`` (chronological; the latest slice calibrates)."""
+    """Fit on final games in ``train`` (chronological; the latest slice calibrates).
+
+    ``target`` names a column of home win chances to learn from instead of the
+    results: every epoch draws each game's label from its chance, and early
+    stopping compares with the chances themselves. The temperature is always
+    fitted to the held-out games' results.
+    """
     config = config or WinnerConfig()
     torch.manual_seed(config.seed)
     np.random.seed(config.seed)
@@ -267,7 +278,9 @@ def fit(
         # Mirrored copies of the training games only: the held-out newest
         # games, which steer early stopping and calibration, stay as played.
         fit_df = fit_df.assign(home_side=home_side(fit_df))
-        fit_df = pd.concat([fit_df, mirrored(fit_df, features)], ignore_index=True)
+        fit_df = pd.concat(
+            [fit_df, mirrored(fit_df, features, target)], ignore_index=True
+        )
     x_all = _raw(fit_df, features, config.mirror)
     mean = np.nanmean(x_all, axis=0)
     std = np.nanstd(x_all, axis=0)
@@ -293,9 +306,9 @@ def fit(
     set_gp_head(model, config.mean_field_factor, config.normalize_gp_features)
     wm = WinnerModel(model, mean, std, np.array([0.0]), features, mirror=config.mirror)
 
-    def dataset(df: pd.DataFrame) -> TensorDataset:
-        y = torch.tensor(df["home_win"].to_numpy(), dtype=torch.long)
-        return TensorDataset(wm._x(df), y)
+    def dataset(df: pd.DataFrame, column: str = "home_win") -> TensorDataset:
+        y = torch.tensor(df[column].to_numpy(dtype=np.float64))
+        return TensorDataset(wm._x(df), y if column == target else y.long())
 
     opt = torch.optim.Adam(
         model.parameters(), lr=config.lr, weight_decay=config.weight_decay
@@ -303,13 +316,17 @@ def fit(
     # Early stopping on the held-out slice (the most recent games), one epoch
     # per train_model call; the GP's precision matrix is rebuilt every epoch,
     # so restoring the best state restores a consistent GP.
-    fit_ds, calib_ds = dataset(fit_df), dataset(calib_df)
-    x_calib, y_calib = calib_ds.tensors
+    fit_ds, calib_ds = dataset(fit_df, target or "home_win"), dataset(calib_df)
+    x_calib, y_calib = dataset(calib_df, target or "home_win").tensors
     best_state, best_loss, stale = None, float("inf"), 0
     wm.epochs_trained = 0
     for epoch in range(config.max_epochs):
+        x_fit, y_fit = fit_ds.tensors
+        epoch_ds = (
+            TensorDataset(x_fit, torch.bernoulli(y_fit).long()) if target else fit_ds
+        )
         model.train_model(
-            fit_ds,
+            epoch_ds,
             loss_fn=torch.nn.CrossEntropyLoss(),
             opt=opt,
             num_epochs=1,

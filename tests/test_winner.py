@@ -139,3 +139,63 @@ def test_backtest_runs_with_the_mirrored_model(league):
     season = out["seasons"][0]
     assert {"equine_gp", "logistic", "elo"} <= set(season)
     assert len(out["by_novelty"]) == 3
+
+
+def test_a_target_teaches_chances_the_results_do_not_show():
+    # results are coin flips; only the target knows that x decides the chance
+    rng = np.random.default_rng(0)
+    n = 1500
+    x = rng.normal(size=n)
+    df = pd.DataFrame(
+        {
+            "start": pd.date_range("2024-01-01", periods=n, freq="h", tz="UTC"),
+            "x_diff": x,
+            "home_win": rng.integers(0, 2, n),
+            # always the favourite, from 55% to 95%: rounding it would teach nothing
+            "chance": 0.55 + 0.4 / (1 + np.exp(-1.5 * x)),
+        }
+    )
+    config = WinnerConfig(max_epochs=25, lr=3e-3, mirror=False, encoder="mlp")
+    taught = fit(df, config, ["x_diff"], target="chance").predict(df)["p_home"]
+    plain = fit(df, config, ["x_diff"]).predict(df)["p_home"]
+    assert np.corrcoef(taught, df["chance"])[0, 1] > 0.95
+    assert taught.std() > 2 * plain.std()
+
+
+def test_mirroring_flips_a_target_and_leaves_other_columns():
+    df = pd.DataFrame(
+        {
+            "neutral": [0.0],
+            "x_diff": [2.0],
+            "home_win": [1],
+            "chance": [0.7],
+            "p": [0.4],
+        }
+    )
+    out = mirrored(df, ["x_diff"], "chance")
+    assert out["chance"].item() == pytest.approx(0.3)
+    assert (out["home_win"].item(), out["x_diff"].item(), out["p"].item()) == (
+        0,
+        -2,
+        0.4,
+    )
+
+
+def test_the_pick_before_a_line_follows_the_expected_line():
+    from nbapredicts.stack import ExpectedLineWinner
+
+    rng = np.random.default_rng(3)
+    n = 2000
+    logit = rng.normal(scale=1.0, size=n)
+    p = 1 / (1 + np.exp(-logit))
+    df = pd.DataFrame(
+        {
+            "start": pd.date_range("2024-01-01", periods=n, freq="h", tz="UTC"),
+            "expected_line": logit + rng.normal(scale=0.2, size=n),
+            "p_close": p,
+            "home_win": (rng.random(n) < p).astype(int),
+        }
+    )
+    df.loc[0, "expected_line"] = np.nan  # a game whose teams had too few lines
+    picks = ExpectedLineWinner.fit(df).predict(df[1:])["p_home"]
+    assert np.abs(picks - df["p_close"][1:]).mean() < 0.06

@@ -38,6 +38,7 @@ from .forecast import (
 )
 from .injuries import _HEADERS, REPORT_CUTOFF
 from .injury_history import load_history
+from .line_memory import expected_line
 from .stack import StackedWinner
 from .winner import WinnerConfig, fit
 
@@ -95,7 +96,7 @@ def report_by_cutoff(day: str) -> tuple[str, bytes] | None:
 def backfill(
     root: Path, store: Store, season: int, now: pd.Timestamp
 ) -> dict[str, Any]:
-    from .pipeline import MODEL_FEATURES, model_features
+    from .pipeline import MODEL_FEATURES, model_features, picks_without_a_line
 
     games = store.load("games")
     preds = store.load("predictions")
@@ -122,6 +123,7 @@ def backfill(
     feats = feats.merge(
         odds[["game_id", "p_close", "p_open", "spread_close"]], on="game_id", how="left"
     )
+    feats["expected_line"] = expected_line(feats, feats.set_index("game_id")["p_close"])
 
     picks = []
     for day in days:
@@ -145,6 +147,8 @@ def backfill(
             )
             p = stacked.predict(out[has_line], out.loc[has_line, "p_close"])
             out.loc[has_line, "p_home"] = p["p_home"].to_numpy()
+        early = picks_without_a_line(train, out, has_line)
+        out.loc[early.index, "p_home"] = early
         picks.append(out)
         log.info("backfill %s: %d games, trained on %d", day, len(out), len(train))
     picks = pd.concat(picks, ignore_index=True)
