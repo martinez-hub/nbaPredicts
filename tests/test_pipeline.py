@@ -1061,22 +1061,43 @@ def test_known_lines_prefer_todays_line_and_keep_finished_games():
     assert known_lines(odds, {}).to_dict() == {"1": 0.6, "2": 0.35}
 
 
-def test_only_games_without_a_line_and_with_an_expected_one_get_the_early_pick():
-    from nbapredicts.pipeline import picks_without_a_line
+def test_each_game_gets_the_best_pick_that_can_be_made():
+    from nbapredicts.pipeline import pick_games
+    from nbapredicts.stack import ExpectedLineWinner, StackedWinner
+
+    class Features:
+        """Stands in for the features-only model: 0.9 for the home team."""
+
+        def predict(self, df):
+            return pd.DataFrame({"p_home": 0.9, "novelty": 0.5}, index=df.index)
 
     rng = np.random.default_rng(1)
     n = 400
     logit = rng.normal(size=n)
     train = pd.DataFrame(
-        {
-            "start": pd.date_range("2024-01-01", periods=n, freq="h", tz="UTC"),
-            "expected_line": logit,
-            "p_close": 1 / (1 + np.exp(-logit)),
-            "home_win": (rng.random(n) < 1 / (1 + np.exp(-logit))).astype(int),
-        }
+        rng.normal(size=(n, len(MODEL_FEATURES))), columns=MODEL_FEATURES
     )
-    up = pd.DataFrame({"expected_line": [1.5, 1.5, np.nan, -1.5]})
-    picks = picks_without_a_line(train, up, np.array([True, False, False, False]))
-    assert picks.index.tolist() == [1, 3]
-    assert picks[1] > 0.5 > picks[3]
-    assert picks_without_a_line(train, up, np.ones(4, dtype=bool)).empty
+    train["season"] = 2024
+    train["start"] = pd.date_range("2024-01-01", periods=n, freq="h", tz="UTC")
+    train["expected_line"] = logit
+    train["p_close"] = 1 / (1 + np.exp(-logit))
+    train["home_win"] = (rng.random(n) < train["p_close"]).astype(int)
+    up = train.head(4).drop(columns=["p_close", "home_win"])
+    up["expected_line"] = [1.5, 1.5, np.nan, -1.5]
+    line = pd.Series([0.3, None, None, None], dtype=object)
+
+    out = pick_games(up, Features(), train, line)
+    assert out["basis"].tolist() == ["line", "earlier lines", "form", "earlier lines"]
+    assert out["uses_line"].tolist() == [True, False, False, False]
+    assert (out["p_model"] == 0.9).all() and (out["novelty"] == 0.5).all()
+    stacked = StackedWinner.fit(train, features=MODEL_FEATURES)
+    with_line = stacked.predict(up[:1], pd.Series([0.3]))["p_home"].item()
+    early = ExpectedLineWinner.fit(train).predict(up[1:])["p_home"]
+    assert out["p_home"].tolist() == [with_line, early[1], 0.9, early[3]]
+    assert early[1] > 0.5 > early[3]
+
+    # a slate with nothing to improve on, and no slate at all
+    bare = up.assign(expected_line=np.nan)
+    none = pd.Series([None] * 4, dtype=object)
+    assert (pick_games(bare, Features(), train, none)["p_home"] == 0.9).all()
+    assert pick_games(up[:0], Features(), train, none[:0]).empty

@@ -199,3 +199,31 @@ def test_the_pick_before_a_line_follows_the_expected_line():
     df.loc[0, "expected_line"] = np.nan  # a game whose teams had too few lines
     picks = ExpectedLineWinner.fit(df).predict(df[1:])["p_home"]
     assert np.abs(picks - df["p_close"][1:]).mean() < 0.06
+
+
+def test_backtest_scores_the_early_pick_and_falls_back_to_the_features(monkeypatch):
+    from nbapredicts import backtest
+    from tests.conftest import make_league
+
+    feats = league_features(*make_league(n_teams=10, n_days=150, seed=2))
+    feats = feats.assign(impact_diff=0.0)
+    p_close = backtest.elo_probability(feats)
+    odds = pd.DataFrame({"game_id": feats["game_id"], "p_close": p_close})
+
+    def run():
+        config = replace(FAST, max_epochs=3)
+        out = backtest.backtest_winner(feats, [2025], config=config, odds=odds)
+        return out["seasons"][0]
+
+    season = run()
+    assert season["equine_early"]["n"] == season["market"]["n"]
+    # the lines make the early pick, so it scores about as they do
+    assert abs(season["equine_early"]["brier"] - season["market"]["brier"]) < 0.03
+    assert season["equine_early"] != season["equine_gp"]
+
+    # nothing to expect: the features' pick
+    monkeypatch.setattr(
+        backtest, "expected_line", lambda f, lines: pd.Series(np.nan, index=f.index)
+    )
+    season = run()
+    assert season["equine_early"] == season["equine_gp"]

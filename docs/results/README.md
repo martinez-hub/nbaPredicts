@@ -548,28 +548,47 @@ into the line to expect: a time-weighted ridge regression of past closing log-od
 court and team strength (half-life 5 days), with the effect of who was out and who was
 tired taken off the earlier lines and put back for the game at hand. Its settings were
 chosen by how close it comes to the actual closing line on 2018-19..2022-23, without
-reading a result; it explains about 90% of the closing log-odds' variance there.
+reading a result; it explains about 90% of the closing log-odds' variance there. (An
+offseason counts as 10 days, the edge of the values tried.)
 
 `ExpectedLineWinner` is the stack's EQUINE head on that one input. It learns from a mix of
-80% closing line and 20% result, since one result is mostly luck. The arm was chosen from
-about 17 on 2018-19..2022-23, and the rules for accepting it were fixed before the seasons
-below were scored. Mean over three seeds, all three seasons and the 435 games of 2026-27 to
-2026-12-21, on the injury report of game day:
+80% closing line and 20% result, since one result is mostly luck. A game gets this pick only
+when the earlier lines of both teams weigh at least one game of today together. Below that,
+as in the first week of a season, the features come closer to the closing line, and the
+features-only model makes the pick (98 of the 3,962 games below, 31 of the 435).
 
-| Brier | 2023-24 | 2024-25 | 2025-26 | pooled (95% interval) | 2026-27 to date |
-|---|---|---|---|---|---|
-| Earlier lines minus features only | -0.0026 | -0.0009 | -0.0025 | -0.0020 (-0.0036, -0.0005) | -0.0077 (-0.0136, -0.0020) |
-| ... with the lines one day older | -0.0024 | -0.0010 | -0.0022 | -0.0019 (-0.0035, -0.0003) | -0.0085 (-0.0145, -0.0026) |
+On the injury report of game day, mean over three seeds, every row on the same games:
 
-Pooled Brier 0.2022 against 0.2042 for the features-only model, 0.2037 for the opening
-line and 0.1993 for the closing line. The difference from the opening line, -0.0015, is
-within chance (-0.0034, +0.0005), and the model reads a later injury report than the
-opening line did, so this is not evidence of beating it. Next to the features, the earlier
-lines did better alone than as a 29th input or stacked with a feature model; shuffling the
-lines among a day's games removes the gain (Brier 0.245).
+| Brier | 2023-24..2025-26 | minus features only (95% interval) | 2026-27 to Dec 21 | minus features only (95% interval) |
+|---|---|---|---|---|
+| Features only | 0.2042 | | 0.2211 | |
+| **Earlier lines, EQUINE head (deployed)** | **0.2022** | **-0.0021 (-0.0036, -0.0005)** | **0.2143** | **-0.0068 (-0.0124, -0.0011)** |
+| Earlier lines, no head | 0.2016 | -0.0026 (-0.0041, -0.0011) | 0.2138 | -0.0073 (-0.0129, -0.0020) |
+| Opening line (2 games lack one) | 0.2037 | -0.0005 (-0.0027, +0.0017) | 0.2116 | -0.0095 (-0.0178, -0.0012) |
+| Closing line | 0.1993 | -0.0049 (-0.0069, -0.0029) | 0.2089 | -0.0121 (-0.0193, -0.0049) |
 
-Deployed for games with no line posted. The features-only model still supplies novelty and
-`p_model`, and the pick when a team has no earlier lines.
+By season the deployed pick changes the features-only Brier by -0.0027, -0.0012 and
+-0.0024. With every line one day older the gain was -0.0019 (-0.0035, -0.0003), measured
+before the first-week rule.
+
+- **The head costs a little.** The expected line used directly as the chance is better than
+  through the EQUINE head, by 0.0005 (0.0001 to 0.0009) here and by 0.0006 on the choosing
+  seasons.
+- **No edge.** Against the opening line the difference is -0.0015 (-0.0034, +0.0004) over
+  the three seasons and +0.0027 (-0.0048, +0.0101) in 2026-27: chance. The model also reads a
+  later injury report than the opening line did.
+- **Next to the features.** On the choosing seasons, 2018-19..2022-23, the expected line did
+  worse as a 29th input of the features-only model than with a head of its own, and stacking
+  it with a feature model gained nothing.
+
+How it was tested: the rules for accepting it were fixed first, about 17 arms were compared
+on 2018-19..2022-23, and the winner was scored once on the seasons above (-0.0024). That run
+trained on the mixed chances directly. The code here draws each game's label from its chance
+every epoch, which needs only EQUINE's public interface, and fits the temperature to
+results; scored on the same seasons afterwards it gave -0.0020. The first-week rule came
+from review, with its threshold set on the choosing seasons without reading a result. Every
+version passed the rules. Shuffling the lines among a day's games removes the gain
+(Brier 0.245).
 
 ## Where this leaves "beating the market"
 

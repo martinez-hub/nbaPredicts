@@ -39,7 +39,6 @@ from .forecast import (
 from .injuries import _HEADERS, REPORT_CUTOFF
 from .injury_history import load_history
 from .line_memory import expected_line
-from .stack import StackedWinner
 from .winner import WinnerConfig, fit
 
 log = logging.getLogger(__name__)
@@ -96,7 +95,7 @@ def report_by_cutoff(day: str) -> tuple[str, bytes] | None:
 def backfill(
     root: Path, store: Store, season: int, now: pd.Timestamp
 ) -> dict[str, Any]:
-    from .pipeline import MODEL_FEATURES, model_features, picks_without_a_line
+    from .pipeline import MODEL_FEATURES, model_features, pick_games
 
     games = store.load("games")
     preds = store.load("predictions")
@@ -137,18 +136,7 @@ def backfill(
             feats["game_id"].isin(todo["game_id"]) & (feats["date"] == d)
         ].reset_index(drop=True)
         model = fit(train, WinnerConfig(), features=MODEL_FEATURES)
-        out = pd.concat([test, model.predict(test)], axis=1)
-        out["p_model"] = out["p_home"]
-        has_line = out["p_close"].notna().to_numpy()
-        out["uses_line"] = has_line
-        if has_line.any():
-            stacked = StackedWinner.fit(
-                train.dropna(subset=["p_close"]), features=MODEL_FEATURES
-            )
-            p = stacked.predict(out[has_line], out.loc[has_line, "p_close"])
-            out.loc[has_line, "p_home"] = p["p_home"].to_numpy()
-        early = picks_without_a_line(train, out, has_line)
-        out.loc[early.index, "p_home"] = early
+        out = pick_games(test, model, train.dropna(subset=["p_close"]), test["p_close"])
         picks.append(out)
         log.info("backfill %s: %d games, trained on %d", day, len(out), len(train))
     picks = pd.concat(picks, ignore_index=True)

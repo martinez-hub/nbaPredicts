@@ -86,10 +86,14 @@ def test_a_games_own_line_and_later_ones_never_enter_its_value(day):
 def test_a_game_without_a_line_gets_a_value_and_teaches_nothing():
     g = season(2020, 60)
     line = true_line(g)
-    gone = g["game_id"].iloc[-1]
-    value = expected_line(g, line.drop(gone))
-    assert np.isfinite(value.iloc[-1])
-    np.testing.assert_array_equal(value, expected_line(g, line))
+    gone = g.index[g["date"] == g["date"].unique()[50]][0]
+    value = expected_line(g, line.drop(g["game_id"][gone]))
+    assert np.isfinite(value[gone])
+    # later games are as if it had never been played, not as if its line was even
+    later = g.index[g["date"] > g["date"][gone]]
+    without = expected_line(g.drop(gone), line)
+    np.testing.assert_allclose(value[later], without[later], rtol=1e-9)
+    assert (value[later] != expected_line(g, line)[later]).any()
 
 
 def test_no_value_before_enough_lines():
@@ -108,9 +112,25 @@ def test_no_home_court_at_a_neutral_site():
     assert drop == pytest.approx(HOME, abs=0.1)
 
 
-def test_the_last_season_carries_over():
-    g = pd.concat([season(2020, 60), season(2021, 1)], ignore_index=True)
+def test_the_last_season_carries_over_for_teams_that_played_to_its_end():
+    old = season(2020, 60)
+    # A's season ended a month before the others'
+    a = (old["home_id"] == "A") | (old["away_id"] == "A")
+    old = old[~a | (old["date"] < old["date"].unique()[30])]
+    g = pd.concat([old, season(2021, 1)], ignore_index=True)
     line = true_line(g)
     opening = g.index[g["season"] == 2021]
-    truth = log_odds(line.loc[g["game_id"]])[opening]
-    assert np.abs(expected_line(g, line)[opening] - truth).max() < 0.25
+    has_a = (g["home_id"] == "A") | (g["away_id"] == "A")
+    value = expected_line(g, line)[opening]
+    assert value[has_a[opening]].isna().all()  # its last lines are too old
+    fresh = opening[~has_a[opening]]
+    truth = log_odds(line.loc[g["game_id"]])[fresh]
+    assert len(fresh) == 2 and np.abs(value[fresh] - truth).max() < 0.25
+
+
+def test_a_team_never_seen_has_no_expected_line():
+    g = season(2020, 60)
+    line = true_line(g)
+    g.loc[g.index[-1], "home_id"] = "NEW"
+    value = expected_line(g, line)
+    assert np.isnan(value.iloc[-1]) and np.isfinite(value.iloc[-2])

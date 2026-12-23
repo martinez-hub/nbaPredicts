@@ -134,9 +134,13 @@ def backtest_winner(
                 **models,
             }
             pooled_stack.append(pd.DataFrame({"y": y, "p": p_stack}))
-            if "expected_line" in finals and test["expected_line"].notna().all():
-                early = ExpectedLineWinner.fit(train).predict(test)
-                models["equine_early"] = early["p_home"].to_numpy()
+            if "expected_line" in finals:
+                known = test["expected_line"].notna()
+                early = pred["p_home"].copy()  # the pick where nothing is expected
+                if known.any():
+                    head = ExpectedLineWinner.fit(train)
+                    early[known] = head.predict(test[known])["p_home"]
+                models["equine_early"] = early.to_numpy()
         seasons.append(
             {
                 "season": int(season),

@@ -22,6 +22,9 @@ HALF_LIFE = 5.0  # days for an earlier game to count half
 RIDGE = 0.5  # pull of every team towards average, in games
 OFFSEASON = 10.0  # days an offseason counts for
 MIN_GAMES = 30  # earlier lines needed before anything is expected
+# What a team's earlier lines must weigh together, in games of today: less, as in
+# the first week of a season, and the game features come closer to the line.
+MIN_RECENT = 1.0
 MIN_EFFECT_GAMES = 300  # earlier lines needed to estimate the roster effects
 ROSTER = ("impact_diff", "avail_diff", "b2b_home", "b2b_away", "rest_home", "rest_away")
 
@@ -45,10 +48,13 @@ def _roster_columns(feats: pd.DataFrame) -> np.ndarray:
     )
 
 
-def _from_earlier_dates(feats: pd.DataFrame, columns: np.ndarray) -> np.ndarray:
+def _from_earlier_dates(
+    feats: pd.DataFrame, columns: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
     """P of each column: for every game, what the games dated before it make of
     it. ``columns``' first one is the line (NaN where there is none; those games
-    teach nothing). NaN where too few games came before."""
+    teach nothing). NaN where too few games came before. Also what the earlier
+    lines of the game's less-known team weigh together."""
     teams = {t: i for i, t in enumerate(sorted({*feats["home_id"], *feats["away_id"]}))}
     n, k = len(feats), len(teams)
     x = np.zeros((n, k + 1))
@@ -64,6 +70,7 @@ def _from_earlier_dates(feats: pd.DataFrame, columns: np.ndarray) -> np.ndarray:
     last = {s: day[season == s].max() for s in np.unique(season)}
 
     out = np.full(columns.shape, np.nan)
+    recent = np.zeros(n)
     for d in np.unique(day):
         now = np.flatnonzero(day == d)
         s = season[now[0]]
@@ -75,15 +82,18 @@ def _from_earlier_dates(feats: pd.DataFrame, columns: np.ndarray) -> np.ndarray:
             d - day[past],
             d - first[s] + OFFSEASON + last.get(s - 1, 0) - day[past],
         )
-        weighted = x[past] * (0.5 ** (age / HALF_LIFE))[:, None]
+        weight = 0.5 ** (age / HALF_LIFE)
+        weighted = x[past] * weight[:, None]
         fit = np.linalg.solve(x[past].T @ weighted + penalty, weighted.T @ y[past])
         out[now] = x[now] @ fit
-    return out
+        known_for = np.abs(x[past, :k]).T @ weight
+        recent[now] = np.where(x[now, :k] != 0, known_for, np.inf).min(axis=1)
+    return out, recent
 
 
 def expected_line(feats: pd.DataFrame, lines: pd.Series) -> pd.Series:
     """Log-odds of the home team that the line of each game in ``feats`` should
-    show, indexed as ``feats``. NaN near the start of the data.
+    show, indexed as ``feats``. NaN where a team has too few recent lines.
 
     ``lines`` maps game ids to the lines' home win chances: closing lines of
     finished games, and the current line of a game still to come. A game's own
@@ -92,7 +102,7 @@ def expected_line(feats: pd.DataFrame, lines: pd.Series) -> pd.Series:
     line = feats["game_id"].map(lines).astype(float).to_numpy()
     line = np.where(np.isnan(line), np.nan, log_odds(np.nan_to_num(line, nan=0.5)))
     roster = _roster_columns(feats)
-    p = _from_earlier_dates(feats, np.column_stack([line, roster]))
+    p, recent = _from_earlier_dates(feats, np.column_stack([line, roster]))
     line_left, roster_left = line - p[:, 0], roster - p[:, 1:]
 
     season = feats["season"].to_numpy()
@@ -106,4 +116,4 @@ def expected_line(feats: pd.DataFrame, lines: pd.Series) -> pd.Series:
             )[0]
         now = season == s
         out[now] = p[now, 0] + roster_left[now] @ effects
-    return pd.Series(out, index=feats.index)
+    return pd.Series(np.where(recent >= MIN_RECENT, out, np.nan), index=feats.index)

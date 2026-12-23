@@ -617,16 +617,34 @@ def known_lines(odds: pd.DataFrame, market: dict[str, dict]) -> pd.Series:
     return lines[~lines.index.duplicated(keep="last")]
 
 
-def picks_without_a_line(
-    train: pd.DataFrame, up: pd.DataFrame, has_line: np.ndarray
-) -> pd.Series:
-    """Home win chance of the games in ``up`` with no line posted, from the lines
-    their teams had before (``expected_line``). No entry for a game whose teams
-    have too few."""
-    todo = up[~has_line & up["expected_line"].notna().to_numpy()]
-    if todo.empty:
-        return pd.Series(dtype=float)
-    return ExpectedLineWinner.fit(train).predict(todo)["p_home"]
+def pick_games(
+    up: pd.DataFrame, model: WinnerModel, train: pd.DataFrame, line: pd.Series
+) -> pd.DataFrame:
+    """``up`` with each game's pick. ``p_home`` comes from the best of three
+    models that can be used, named in ``basis``:
+
+    - "line": the game has a line (``line``, a home win chance per row of ``up``);
+    - "earlier lines": it has none yet, but both teams' recent games had one;
+    - "form": neither, so ``model``, on the game features alone.
+
+    ``p_model`` and ``novelty`` are always ``model``'s. ``train`` is the finished
+    games with a closing line (``p_close``) and an ``expected_line``.
+    """
+    out = pd.concat([up, model.predict(up)], axis=1)
+    out["p_model"] = out["p_home"]
+    out["uses_line"] = line.notna().to_numpy()
+    out["basis"] = np.where(out["uses_line"], "line", "form")
+    has_line = out["uses_line"]
+    if has_line.any():
+        stacked = StackedWinner.fit(train, features=MODEL_FEATURES)
+        p = stacked.predict(out[has_line], line[has_line].astype(float))
+        out.loc[has_line, "p_home"] = p["p_home"]
+    early = ~has_line & out["expected_line"].notna()
+    if early.any():
+        p = ExpectedLineWinner.fit(train).predict(out[early])
+        out.loc[early, "p_home"] = p["p_home"]
+        out.loc[early, "basis"] = "earlier lines"
+    return out
 
 
 def winner_info(
@@ -756,23 +774,9 @@ def daily(
     wm.save(root / "models")
     WinnerModel.load(root / "models")  # the saved file must round-trip
     up = feats[feats["game_id"].isin(upcoming_ids)].reset_index(drop=True)
-    winner = pd.concat([up, wm.predict(up)], axis=1)
-    # Market-anchored EQUINE (see stack.py): used wherever a line is posted;
-    # the features-only model above supplies novelty and p_model, and is the
-    # fallback where neither this game nor its teams' earlier ones have a line.
     stack_train = train.merge(odds[["game_id", "p_close"]], on="game_id", how="inner")
-    stacked = StackedWinner.fit(stack_train, features=MODEL_FEATURES)
     p_line = up["game_id"].map(lambda g: market.get(g, {}).get("p_market"))
-    has_line = p_line.notna().to_numpy()
-    winner["p_model"] = winner["p_home"]
-    winner["uses_line"] = has_line
-    winner["basis"] = np.where(has_line, "line", "form")
-    if has_line.any():
-        p_stack = stacked.predict(up[has_line], p_line[has_line].astype(float))
-        winner.loc[has_line, "p_home"] = p_stack["p_home"].to_numpy()
-    early = picks_without_a_line(stack_train, up, has_line)
-    winner.loc[early.index, "p_home"] = early
-    winner.loc[early.index, "basis"] = "earlier lines"
+    winner = pick_games(up, wm, stack_train, p_line)
     log.info("winner: picks by basis %s", winner["basis"].value_counts().to_dict())
 
     # The point head's own deciles give the intervals (better calibrated in
@@ -931,7 +935,7 @@ def daily(
                 config or WinnerConfig(),
                 int(len(train)),
                 int(len(stack_train)),
-                int(has_line.sum()),
+                int(winner["uses_line"].sum()),
                 wm.epochs_trained,
             ),
             "forecast": {
