@@ -913,14 +913,15 @@ def test_the_public_win_model_block_names_no_library():
     from nbapredicts.winner import WinnerConfig
 
     info = winner_info(WinnerConfig(hidden=(32,), emb_dim=16), 900, 400, 3, 12)
-    # The predictions page reads embedding, mirrored, features, trained_on and
-    # stacked; nothing that names or pins the library is published.
+    # The predictions page reads embedding, mirrored, features, trained_on,
+    # stacked and early; nothing that names or pins the library is published.
     assert list(info) == [
         "embedding",
         "mirrored",
         "features",
         "trained_on",
         "stacked",
+        "early",
         "epochs",
     ]
     widths = f"{len(MODEL_FEATURES) + 1}→32→16"

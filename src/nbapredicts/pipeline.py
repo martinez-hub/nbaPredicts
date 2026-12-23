@@ -59,7 +59,7 @@ from .injuries import combine, official_injuries
 from .injury_history import load_history, missing_recent_days
 from .line_memory import expected_line
 from .market import fetch_odds
-from .stack import ExpectedLineWinner, StackedWinner
+from .stack import LINE_SHARE, ExpectedLineWinner, StackedWinner
 from .stints import fetch_plays
 from .stints import update as update_stints
 from .winner import WinnerConfig, WinnerModel, fit
@@ -637,7 +637,8 @@ def winner_info(
     epochs: int,
 ) -> dict[str, Any]:
     """How ``latest.json`` describes the win model: its encoder, features and
-    training sizes, and the line-anchored model stacked on it."""
+    training sizes, the line-anchored model stacked on it, and the model for
+    games with no line yet."""
     # A noun phrase the page sets inside a sentence; mirroring is its own flag.
     widths = [len(MODEL_FEATURES) + cfg.mirror, *cfg.hidden, cfg.emb_dim]
     embedding = (
@@ -653,6 +654,11 @@ def winner_info(
             "embedding": "MLP 2→8→4",
             "trained_on": stack_trained_on,
             "games_using_line": using_line,
+        },
+        # the pick before a game has a line
+        "early": {
+            "inputs": ["log-odds of the line expected from earlier games"],
+            "line_share_of_target": LINE_SHARE,
         },
         "epochs": epochs,
     }
