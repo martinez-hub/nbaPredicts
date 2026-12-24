@@ -1,8 +1,10 @@
 {
  "repo": "mit-ll-responsible-ai/equine",
- "branch": "main",
- "commit": "ef8c88200e5e86151e493c79d3123278121128ed",
- "prs": [],
+ "branch": "feat/gp-variances",
+ "commit": "f1e592d0b0ea7034434a115dab1cfccac9e9f5e8",
+ "prs": [
+  428
+ ],
  "outside_stack": [],
- "resolved_at": "2026-12-23T16:53:45Z"
+ "resolved_at": "2026-12-24T00:13:10Z"
 }
