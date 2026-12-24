@@ -8,7 +8,7 @@ dependencies = [
     # EQUINE at the tip of its open-PR stack, pinned by SHA (the stack's
     # branches are force-pushed when rebased). equine_stack.json records the
     # branch and PRs; .github/workflows/equine-stack.yml moves the pin.
-    "equine @ git+https://github.com/mit-ll-responsible-ai/equine.git@f1e592d0b0ea7034434a115dab1cfccac9e9f5e8",
+    "equine @ git+https://github.com/mit-ll-responsible-ai/equine.git@e75b76aac73334fda534532d7a6c995a0d7f96c6",
     "timesfm[torch]==3.0.2",
     "torch>=2.14.1",
     "numpy>=2.0",
