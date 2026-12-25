@@ -1,10 +1,14 @@
 {
  "repo": "mit-ll-responsible-ai/equine",
- "branch": "fix/protonet-0.1.8-defaults",
- "commit": "e75b76aac73334fda534532d7a6c995a0d7f96c6",
+ "branch": "feat/gp-orthogonal-projection",
+ "commit": "ace33ec6776221e02858684917e1796b1633cd61",
  "prs": [
-  434
+  436,
+  437
  ],
- "outside_stack": [],
- "resolved_at": "2026-12-24T16:52:38Z"
+ "outside_stack": [
+  434,
+  444
+ ],
+ "resolved_at": "2026-12-25T00:07:53Z"
 }
